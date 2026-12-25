@@ -79,9 +79,10 @@
 	const crumbs = $derived(
 		breadcrumb.map((crumb) => ({ ...crumb, active: crumb.id === project?.currentPanelId }))
 	);
-	const isDemo = $derived(health?.providers.demo ?? false);
+	const textLive = $derived(!!health && health.providers.text !== 'mock');
+	const imageLive = $derived(!!health && health.providers.image !== 'mock');
 	const statusLabel = $derived(
-		health ? (isDemo ? (health.providers.text === 'openrouter' || health.providers.image === 'fal' ? 'Partly live' : 'Demo mode') : 'Live AI') : ''
+		health ? (textLive && imageLive ? 'Live AI' : textLive || imageLive ? 'Partly live' : 'Demo mode') : ''
 	);
 	const pathIds = $derived(breadcrumb.map((crumb) => crumb.id));
 	const storySteps = $derived(tree ? buildStorySteps(tree.roots, pathIds) : []);

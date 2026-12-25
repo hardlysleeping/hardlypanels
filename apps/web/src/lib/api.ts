@@ -12,6 +12,7 @@ import type {
 	RenderRequestResponse,
 	SelectRenderResponse,
 	ModelsResponse,
+	ModelProvider,
 	SettingsPatch,
 	SettingsResponse,
 	UploadPanelResponse
@@ -124,7 +125,7 @@ export const api = {
 	updateSettings(patch: SettingsPatch): Promise<SettingsResponse> {
 		return request('/api/settings', jsonInit('PUT', patch));
 	},
-	getModels(provider: 'openrouter' | 'fal'): Promise<ModelsResponse> {
+	getModels(provider: ModelProvider): Promise<ModelsResponse> {
 		return request(`/api/models?provider=${encodeURIComponent(provider)}`);
 	},
 	updateIdea(

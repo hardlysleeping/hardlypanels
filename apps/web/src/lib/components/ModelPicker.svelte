@@ -12,6 +12,8 @@
 		source?: 'live' | 'fallback';
 		warning?: string;
 		disabled?: boolean;
+		placeholder?: string;
+		resetLabel?: string;
 	}
 
 	let {
@@ -23,7 +25,9 @@
 		loading = false,
 		source = 'fallback',
 		warning = '',
-		disabled = false
+		disabled = false,
+		placeholder = '',
+		resetLabel = 'Reset to recommended'
 	}: Props = $props();
 
 	let open = $state(false);
@@ -125,7 +129,7 @@
 				? loading
 					? 'Loading models…'
 					: `Search ${models.length} models…`
-				: defaultModel}
+				: defaultModel || placeholder}
 			disabled={disabled}
 			spellcheck="false"
 			autocomplete="off"
@@ -152,7 +156,7 @@
 				<span class="text-faint">({value})</span>
 			</span>
 			<button type="button" class="shrink-0 font-semibold text-ember underline underline-offset-2" onclick={reset} disabled={disabled}>
-				Reset to recommended
+				{resetLabel}
 			</button>
 		{:else if selected && selected.name !== selected.id}
 			<span class="truncate">Recommended: <span class="text-muted">{selected.name}</span></span>

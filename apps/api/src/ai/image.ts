@@ -23,7 +23,7 @@ export interface ImageEditResult {
 }
 
 export interface ImageProvider {
-	name: 'fal' | 'mock';
+	name: 'fal' | 'local' | 'mock';
 	edit(input: ImageEditInput): Promise<ImageEditResult>;
 }
 
@@ -220,6 +220,102 @@ export function createFalImageProvider(config: AppConfig): ImageProvider {
 	};
 }
 
+function dataUrlToBlob(dataUrl: string): { blob: Blob; filename: string } {
+	const match = /^data:([^;,]+)?(?:;base64)?,(.*)$/s.exec(dataUrl);
+	if (!match) throw new Error('Could not read the source image data');
+	const mime = match[1] || 'image/png';
+	const base64 = dataUrl.includes(';base64,');
+	const bytes = base64 ? Buffer.from(match[2], 'base64') : Buffer.from(decodeURIComponent(match[2]), 'utf8');
+	const ext = mime.split('/')[1]?.replace('jpeg', 'jpg').split('+')[0] || 'png';
+	return { blob: new Blob([new Uint8Array(bytes)], { type: mime }), filename: `image.${ext}` };
+}
+
+function extFromBuffer(buffer: Buffer): string {
+	if (buffer.length >= 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) return 'png';
+	if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xd8) return 'jpg';
+	if (buffer.length >= 12 && buffer.toString('ascii', 8, 12) === 'WEBP') return 'webp';
+	if (buffer.toString('utf8', 0, 200).includes('<svg')) return 'svg';
+	return 'png';
+}
+
+export function createLocalImageProvider(config: AppConfig): ImageProvider {
+	const baseUrl = config.localImageBaseUrl.replace(/\/+$/, '');
+	const apiKey = config.localImageApiKey;
+	return {
+		name: 'local',
+		async edit(input) {
+			const form = new FormData();
+			const source = dataUrlToBlob(input.sourceDataUrl);
+			form.append('image', source.blob, source.filename);
+			if (input.referenceDataUrl) {
+				const reference = dataUrlToBlob(input.referenceDataUrl);
+				form.append('image', reference.blob, reference.filename);
+			}
+			form.append('prompt', input.prompt);
+			form.append('n', '1');
+			if (config.localImageModel.trim()) form.append('model', config.localImageModel.trim());
+			const headers: Record<string, string> = {};
+			if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+
+			let res: Response;
+			try {
+				res = await fetch(`${baseUrl}/images/edits`, {
+					method: 'POST',
+					headers,
+					body: form,
+					signal: AbortSignal.timeout(180_000)
+				});
+			} catch (err) {
+				if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+					throw new Error('Image model request timed out');
+				}
+				if (err instanceof TypeError) {
+					throw new Error(
+						`Could not reach the local image server at ${baseUrl}. Is it running and does it expose /images/edits?`
+					);
+				}
+				throw new Error(safeErrorMessage(err));
+			}
+			if (!res.ok) {
+				const detail = (await res.text().catch(() => '')).slice(0, 240);
+				throw new Error(`Local image request failed (${res.status})${detail ? `: ${detail}` : ''}`);
+			}
+			const payload = (await res.json().catch(() => null)) as {
+				data?: Array<{ b64_json?: unknown; url?: unknown }>;
+			} | null;
+			const first = payload?.data?.[0];
+			if (typeof first?.b64_json === 'string' && first.b64_json.trim()) {
+				const b64 = first.b64_json.trim().replace(/^data:[^,]*,/, '');
+				const data = Buffer.from(b64, 'base64');
+				if (data.length === 0) throw new Error('Local image server returned an empty image');
+				return { data, ext: extFromBuffer(data), costUsd: 0 };
+			}
+			if (typeof first?.url === 'string' && first.url.trim()) {
+				const url = first.url.trim();
+				let download: Response;
+				try {
+					download = await fetch(url.startsWith('http') ? url : `${baseUrl}${url.startsWith('/') ? '' : '/'}${url}`, {
+						headers,
+						signal: AbortSignal.timeout(60_000)
+					});
+				} catch (err) {
+					throw new Error(`Could not download rendered image: ${safeErrorMessage(err)}`);
+				}
+				if (!download.ok) throw new Error(`Could not download rendered image (${download.status})`);
+				const data = Buffer.from(await download.arrayBuffer());
+				return {
+					data,
+					ext: extFromContentType(download.headers.get('content-type'), url),
+					costUsd: 0
+				};
+			}
+			throw new Error('Local image server returned no image (expected data[0].b64_json or data[0].url)');
+		}
+	};
+}
+
 export function createImageProvider(config: AppConfig): ImageProvider {
-	return config.imageProvider === 'fal' ? createFalImageProvider(config) : createMockImageProvider();
+	if (config.imageProvider === 'fal') return createFalImageProvider(config);
+	if (config.imageProvider === 'local') return createLocalImageProvider(config);
+	return createMockImageProvider();
 }

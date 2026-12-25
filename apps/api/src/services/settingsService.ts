@@ -8,9 +8,18 @@ const K_OPENROUTER = 'openrouter_api_key';
 const K_FAL = 'fal_key';
 const K_TEXT_MODEL = 'text_model';
 const K_IMAGE_MODEL = 'image_model';
+const K_TEXT_PROVIDER = 'text_provider';
+const K_LOCAL_TEXT_URL = 'local_text_url';
+const K_LOCAL_TEXT_MODEL = 'local_text_model';
+const K_LOCAL_TEXT_KEY = 'local_text_api_key';
+const K_IMAGE_PROVIDER = 'image_provider';
+const K_LOCAL_IMAGE_URL = 'local_image_url';
+const K_LOCAL_IMAGE_MODEL = 'local_image_model';
+const K_LOCAL_IMAGE_KEY = 'local_image_api_key';
 
 const MAX_KEY_LENGTH = 500;
-const MAX_MODEL_LENGTH = 120;
+const MAX_MODEL_LENGTH = 200;
+const MAX_URL_LENGTH = 400;
 
 export function maskSecret(secret: string): string {
 	if (!secret) return '';
@@ -22,8 +31,18 @@ export function providerInfoFor(config: AppConfig): ProviderInfo {
 	return {
 		text: config.textProvider,
 		image: config.imageProvider,
-		textModel: config.textProvider === 'openrouter' ? config.textModel : 'mock',
-		imageModel: config.imageProvider === 'fal' ? config.imageModel : 'mock',
+		textModel:
+			config.textProvider === 'openrouter'
+				? config.textModel
+				: config.textProvider === 'local'
+					? config.localTextModel || 'auto'
+					: 'mock',
+		imageModel:
+			config.imageProvider === 'fal'
+				? config.imageModel
+				: config.imageProvider === 'local'
+					? config.localImageModel || 'auto'
+					: 'mock',
 		demo: config.textProvider === 'mock' || config.imageProvider === 'mock'
 	};
 }
@@ -38,17 +57,63 @@ export class SettingsService {
 		private readonly base: AppConfig
 	) {}
 
+	private selectedTextSource(stored: Record<string, string>): AppConfig['textProvider'] {
+		const chosen = stored[K_TEXT_PROVIDER];
+		if (this.base.textProviderOverride === 'mock') return 'mock';
+		if (chosen === 'openrouter' || chosen === 'local' || chosen === 'mock') return chosen;
+		if (this.base.textProvider === 'local') return 'local';
+		const key = (stored[K_OPENROUTER] ?? '') || this.base.openrouterApiKey;
+		return key ? 'openrouter' : 'mock';
+	}
+
+	private selectedImageSource(stored: Record<string, string>): AppConfig['imageProvider'] {
+		const chosen = stored[K_IMAGE_PROVIDER];
+		if (this.base.imageProviderOverride === 'mock') return 'mock';
+		if (chosen === 'fal' || chosen === 'local' || chosen === 'mock') return chosen;
+		if (this.base.imageProvider === 'local') return 'local';
+		const key = (stored[K_FAL] ?? '') || this.base.falKey;
+		return key ? 'fal' : 'mock';
+	}
+
 	effectiveConfig(): AppConfig {
 		const stored = this.repo.getSettings();
 		const openrouterApiKey = (stored[K_OPENROUTER] ?? '') || this.base.openrouterApiKey;
 		const falKey = (stored[K_FAL] ?? '') || this.base.falKey;
 		const textModel = (stored[K_TEXT_MODEL] ?? '') || this.base.textModel;
 		const imageModel = (stored[K_IMAGE_MODEL] ?? '') || this.base.imageModel;
+		const localTextApiKey = (stored[K_LOCAL_TEXT_KEY] ?? '') || this.base.localTextApiKey;
+		const localTextBaseUrl = ((stored[K_LOCAL_TEXT_URL] ?? '') || this.base.localTextBaseUrl).replace(/\/+$/, '');
+		const localTextModel = (stored[K_LOCAL_TEXT_MODEL] ?? '') || this.base.localTextModel;
+		const localImageApiKey = (stored[K_LOCAL_IMAGE_KEY] ?? '') || this.base.localImageApiKey;
+		const localImageBaseUrl = ((stored[K_LOCAL_IMAGE_URL] ?? '') || this.base.localImageBaseUrl).replace(/\/+$/, '');
+		const localImageModel = (stored[K_LOCAL_IMAGE_MODEL] ?? '') || this.base.localImageModel;
+		const storedTextProvider = stored[K_TEXT_PROVIDER] ?? '';
+		const storedImageProvider = stored[K_IMAGE_PROVIDER] ?? '';
 
-		const textProvider: AppConfig['textProvider'] =
-			this.base.textProviderOverride === 'mock' ? 'mock' : openrouterApiKey ? 'openrouter' : 'mock';
-		const imageProvider: AppConfig['imageProvider'] =
-			this.base.imageProviderOverride === 'mock' ? 'mock' : falKey ? 'fal' : 'mock';
+		let textProvider: AppConfig['textProvider'];
+		if (this.base.textProviderOverride === 'mock' || storedTextProvider === 'mock') {
+			textProvider = 'mock';
+		} else if (storedTextProvider === 'local') {
+			textProvider = 'local';
+		} else if (storedTextProvider === 'openrouter') {
+			textProvider = openrouterApiKey ? 'openrouter' : 'mock';
+		} else if (this.base.textProvider === 'local') {
+			textProvider = 'local';
+		} else {
+			textProvider = openrouterApiKey ? 'openrouter' : 'mock';
+		}
+		let imageProvider: AppConfig['imageProvider'];
+		if (this.base.imageProviderOverride === 'mock' || storedImageProvider === 'mock') {
+			imageProvider = 'mock';
+		} else if (storedImageProvider === 'local') {
+			imageProvider = 'local';
+		} else if (storedImageProvider === 'fal') {
+			imageProvider = falKey ? 'fal' : 'mock';
+		} else if (this.base.imageProvider === 'local') {
+			imageProvider = 'local';
+		} else {
+			imageProvider = falKey ? 'fal' : 'mock';
+		}
 
 		return {
 			...this.base,
@@ -56,6 +121,12 @@ export class SettingsService {
 			falKey,
 			textModel,
 			imageModel,
+			localTextBaseUrl,
+			localTextModel,
+			localTextApiKey,
+			localImageBaseUrl,
+			localImageModel,
+			localImageApiKey,
 			textProvider,
 			imageProvider
 		};
@@ -78,8 +149,16 @@ export class SettingsService {
 			providers: providerInfoFor(config),
 			openrouterApiKey: secretStatus(stored[K_OPENROUTER] ?? '', this.base.openrouterApiKey),
 			falKey: secretStatus(stored[K_FAL] ?? '', this.base.falKey),
-			textModel: (stored[K_TEXT_MODEL] ?? '') || this.base.textModel,
-			imageModel: (stored[K_IMAGE_MODEL] ?? '') || this.base.imageModel,
+			textModel: config.textModel,
+			imageModel: config.imageModel,
+			textSource: this.selectedTextSource(stored),
+			localTextBaseUrl: config.localTextBaseUrl,
+			localTextModel: config.localTextModel,
+			localTextApiKey: secretStatus(stored[K_LOCAL_TEXT_KEY] ?? '', this.base.localTextApiKey),
+			imageSource: this.selectedImageSource(stored),
+			localImageBaseUrl: config.localImageBaseUrl,
+			localImageModel: config.localImageModel,
+			localImageApiKey: secretStatus(stored[K_LOCAL_IMAGE_KEY] ?? '', this.base.localImageApiKey),
 			defaults: {
 				textModel: this.base.defaultTextModel,
 				imageModel: this.base.defaultImageModel
@@ -109,6 +188,7 @@ export class SettingsService {
 
 		saveSecret(K_OPENROUTER, patch.openrouterApiKey, patch.clearOpenRouterApiKey, 'OpenRouter API key');
 		saveSecret(K_FAL, patch.falKey, patch.clearFalKey, 'fal API key');
+		saveSecret(K_LOCAL_IMAGE_KEY, patch.localImageApiKey, patch.clearLocalImageApiKey, 'Local image API key');
 
 		const saveModel = (key: string, value: string | undefined, label: string): void => {
 			if (value === undefined) return;
@@ -124,6 +204,47 @@ export class SettingsService {
 
 		saveModel(K_TEXT_MODEL, patch.textModel, 'Text model');
 		saveModel(K_IMAGE_MODEL, patch.imageModel, 'Image model');
+		saveModel(K_LOCAL_TEXT_MODEL, patch.localTextModel, 'Local text model');
+		saveModel(K_LOCAL_IMAGE_MODEL, patch.localImageModel, 'Local image model');
+		saveSecret(K_LOCAL_TEXT_KEY, patch.localTextApiKey, patch.clearLocalTextApiKey, 'Local text API key');
+
+		if (patch.textProvider !== undefined) {
+			if (patch.textProvider !== 'openrouter' && patch.textProvider !== 'local' && patch.textProvider !== 'mock') {
+				throw badRequest("textProvider must be 'openrouter', 'local' or 'mock'");
+			}
+			this.repo.setSetting(K_TEXT_PROVIDER, patch.textProvider, now);
+		}
+
+		if (patch.localTextBaseUrl !== undefined) {
+			if (typeof patch.localTextBaseUrl !== 'string') throw badRequest('Local text base URL must be text');
+			const clean = patch.localTextBaseUrl.trim().replace(/\/+$/, '');
+			if (!clean) {
+				this.repo.deleteSetting(K_LOCAL_TEXT_URL);
+			} else {
+				if (clean.length > MAX_URL_LENGTH) throw badRequest('Local text base URL is too long');
+				if (!/^https?:\/\//i.test(clean)) throw badRequest('Local text base URL must start with http:// or https://');
+				this.repo.setSetting(K_LOCAL_TEXT_URL, clean, now);
+			}
+		}
+
+		if (patch.imageProvider !== undefined) {
+			if (patch.imageProvider !== 'fal' && patch.imageProvider !== 'local' && patch.imageProvider !== 'mock') {
+				throw badRequest("imageProvider must be 'fal', 'local' or 'mock'");
+			}
+			this.repo.setSetting(K_IMAGE_PROVIDER, patch.imageProvider, now);
+		}
+
+		if (patch.localImageBaseUrl !== undefined) {
+			if (typeof patch.localImageBaseUrl !== 'string') throw badRequest('Local image base URL must be text');
+			const clean = patch.localImageBaseUrl.trim().replace(/\/+$/, '');
+			if (!clean) {
+				this.repo.deleteSetting(K_LOCAL_IMAGE_URL);
+			} else {
+				if (clean.length > MAX_URL_LENGTH) throw badRequest('Local image base URL is too long');
+				if (!/^https?:\/\//i.test(clean)) throw badRequest('Local image base URL must start with http:// or https://');
+				this.repo.setSetting(K_LOCAL_IMAGE_URL, clean, now);
+			}
+		}
 
 		return this.view();
 	}

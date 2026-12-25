@@ -57,8 +57,8 @@ export function createContext(config: AppConfig): AppContext {
 	const repo = new Repo(db);
 	const storage = new LocalStorage(config.dataDir);
 	const settings = new SettingsService(repo, config);
-	const models = new ModelCatalogService(config);
 	const getConfig = () => settings.effectiveConfig();
+	const models = new ModelCatalogService(config, fetch, getConfig);
 	const text = dynamicTextProvider(getConfig);
 	const image = dynamicImageProvider(getConfig);
 	const analysis = new PanelAnalysisService(repo, storage, text);

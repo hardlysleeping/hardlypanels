@@ -42,7 +42,13 @@ Normalization (`normalizeIdeas`): picks the first idea of each type; missing/inv
 
 The image provider receives `{ sourceDataUrl, prompt, meta }`:
 - **fal** (`blackforestlabs/flux-3/klein/edit-image`): submits `{ prompt, image_urls: [sourceDataUrl, referenceDataUrl?], num_images: 1 }` to `https://queue.fal.run/<model>` with `Authorization: Key <FAL_KEY>`, polls the returned `status_url` every 1.5 s until `COMPLETED` (fails on `FAILED` or timeout), downloads the first image from the returned `response_url`, and records `costUsd` when present.
+- **local (OpenAI-compatible image server, default `http://127.0.0.1:8080/v1`)**: POSTs multipart form data to `/images/edits` with the source panel (and optional reference image) as `image` uploads, the prompt, `n=1`, and an optional `model`; optional bearer key. Accepts `data[0].b64_json` or downloads `data[0].url`; cost 0.
 - **mock**: deterministic 1024×1024 SVG storyboard card embedding the source panel image (and a reference inset when provided), a branch-coloured header, the idea title and wrapped description; cost 0.
+
+The text provider receives `{ imageDataUrl, note }` for analysis and `{ summary, instruction }` for branches:
+- **openrouter (default `google/gemini-2.5-flash-lite`)**: `/chat/completions` with `response_format: { type: 'json_object' }`; the panel is sent as an `image_url` data URL.
+- **local (OpenAI-compatible chat server, e.g. LM Studio `http://127.0.0.1:1234/v1`)**: uses `/chat/completions` with the same system/user prompts and the panel as an `image_url` data URL; `response_format` is left off for server compatibility and the reply is parsed with the same loose JSON parser. An empty model id auto-picks the first non-embedding model from `/models`. The model must be vision-capable for panel analysis.
+- **mock**: deterministic summary and branch drafts.
 
 ## 4. Demo fallbacks (no keys)
 

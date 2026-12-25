@@ -14,8 +14,8 @@
 	let creating = $state(false);
 	let formError = $state('');
 
-	const textLive = $derived(health?.providers.text === 'openrouter');
-	const imageLive = $derived(health?.providers.image === 'fal');
+	const textLive = $derived(!!health && health.providers.text !== 'mock');
+	const imageLive = $derived(!!health && health.providers.image !== 'mock');
 	const statusLabel = $derived(health ? (textLive && imageLive ? 'Live AI' : textLive || imageLive ? 'Partly live' : 'Demo mode') : '');
 
 	const steps = [
@@ -195,10 +195,10 @@
 	<p class="mt-12 text-center text-xs leading-relaxed text-faint">
 		{#if health && statusLabel === 'Demo mode'}
 			Demo mode is on: analysis and renders use built-in placeholders.<br />
-			<a href="/settings" class="font-semibold text-ember underline underline-offset-2">Open Settings</a> to add your API keys (OpenRouter for ideas, fal FLUX 3 Klein for renders) — no file editing, no restart.
+			<a href="/settings" class="font-semibold text-ember underline underline-offset-2">Open Settings</a> to add keys or switch to a local model — no file editing, no restart.
 		{:else if health && statusLabel === 'Partly live'}
-			Partly live — {textLive ? 'ideas use OpenRouter' : 'ideas still use placeholders'}, {imageLive ? 'renders use fal' : 'renders still use placeholders'}.
-			<a href="/settings" class="font-semibold text-ember underline underline-offset-2">Open Settings</a> to add the other key.
+			Partly live — {textLive ? `ideas use ${health.providers.text === 'local' ? 'your local model' : 'OpenRouter'}` : 'ideas still use placeholders'}, {imageLive ? `renders use ${health.providers.image === 'local' ? 'your local image server' : 'fal'}` : 'renders still use placeholders'}.
+			<a href="/settings" class="font-semibold text-ember underline underline-offset-2">Open Settings</a> to add the other half.
 		{:else if health}
 			Text: {health.providers.text} · {health.providers.textModel} &nbsp;·&nbsp; Images: {health.providers.image} · {health.providers.imageModel}
 			&nbsp;·&nbsp; <a href="/settings" class="underline underline-offset-2 hover:text-cream">Settings</a>

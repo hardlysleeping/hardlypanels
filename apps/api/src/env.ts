@@ -6,21 +6,29 @@ const ROOT_DIR = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)
 export const DEFAULT_TEXT_MODEL = 'google/gemini-2.5-flash-lite';
 export const DEFAULT_IMAGE_MODEL = 'blackforestlabs/flux-3/klein/edit-image';
 export const DEFAULT_OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
+export const DEFAULT_LOCAL_TEXT_BASE_URL = 'http://127.0.0.1:1234/v1';
+export const DEFAULT_LOCAL_IMAGE_BASE_URL = 'http://127.0.0.1:8080/v1';
 
 export interface AppConfig {
 	dataDir: string;
 	webDir: string;
 	host: string;
 	port: number;
-	textProvider: 'openrouter' | 'mock';
-	imageProvider: 'fal' | 'mock';
+	textProvider: 'openrouter' | 'local' | 'mock';
+	imageProvider: 'fal' | 'local' | 'mock';
 	/** Explicit env override, kept so in-app settings can re-resolve providers without env losing its pin. */
-	textProviderOverride: 'openrouter' | 'mock' | null;
-	imageProviderOverride: 'fal' | 'mock' | null;
+	textProviderOverride: 'openrouter' | 'local' | 'mock' | null;
+	imageProviderOverride: 'fal' | 'local' | 'mock' | null;
 	textModel: string;
 	imageModel: string;
 	defaultTextModel: string;
 	defaultImageModel: string;
+	localTextBaseUrl: string;
+	localTextModel: string;
+	localTextApiKey: string;
+	localImageBaseUrl: string;
+	localImageModel: string;
+	localImageApiKey: string;
 	openrouterApiKey: string;
 	openrouterBaseUrl: string;
 	falKey: string;
@@ -42,6 +50,9 @@ export function resolveConfig(env: Env = process.env): AppConfig {
 	if (pick(env.TEXT_PROVIDER) === 'mock') {
 		textProviderOverride = 'mock';
 		textProvider = 'mock';
+	} else if (pick(env.TEXT_PROVIDER) === 'local') {
+		textProviderOverride = 'local';
+		textProvider = 'local';
 	} else if (pick(env.TEXT_PROVIDER) === 'openrouter') {
 		if (!openrouterApiKey) throw new Error('TEXT_PROVIDER=openrouter requires OPENROUTER_API_KEY');
 		textProviderOverride = 'openrouter';
@@ -55,6 +66,9 @@ export function resolveConfig(env: Env = process.env): AppConfig {
 	if (pick(env.IMAGE_PROVIDER) === 'mock') {
 		imageProviderOverride = 'mock';
 		imageProvider = 'mock';
+	} else if (pick(env.IMAGE_PROVIDER) === 'local') {
+		imageProviderOverride = 'local';
+		imageProvider = 'local';
 	} else if (pick(env.IMAGE_PROVIDER) === 'fal') {
 		if (!falKey) throw new Error('IMAGE_PROVIDER=fal requires FAL_KEY');
 		imageProviderOverride = 'fal';
@@ -78,6 +92,12 @@ export function resolveConfig(env: Env = process.env): AppConfig {
 		imageModel: pick(env.IMAGE_MODEL) || DEFAULT_IMAGE_MODEL,
 		defaultTextModel: DEFAULT_TEXT_MODEL,
 		defaultImageModel: DEFAULT_IMAGE_MODEL,
+		localTextBaseUrl: (pick(env.LOCAL_TEXT_BASE_URL) || DEFAULT_LOCAL_TEXT_BASE_URL).replace(/\/+$/, ''),
+		localTextModel: pick(env.LOCAL_TEXT_MODEL),
+		localTextApiKey: pick(env.LOCAL_TEXT_API_KEY),
+		localImageBaseUrl: (pick(env.LOCAL_IMAGE_BASE_URL) || DEFAULT_LOCAL_IMAGE_BASE_URL).replace(/\/+$/, ''),
+		localImageModel: pick(env.LOCAL_IMAGE_MODEL),
+		localImageApiKey: pick(env.LOCAL_IMAGE_API_KEY),
 		openrouterApiKey,
 		openrouterBaseUrl: (pick(env.OPENROUTER_BASE_URL) || DEFAULT_OPENROUTER_BASE_URL).replace(/\/+$/, ''),
 		falKey,

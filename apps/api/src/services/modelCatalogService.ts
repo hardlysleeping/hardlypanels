@@ -40,10 +40,27 @@ function dedupe(options: ModelOption[]): ModelOption[] {
 
 function withDefault(options: ModelOption[], defaultModel: string): ModelOption[] {
 	const list = dedupe(options);
-	if (!list.some((option) => option.id === defaultModel)) {
+	if (defaultModel && !list.some((option) => option.id === defaultModel)) {
 		list.unshift({ id: defaultModel, name: defaultModel });
 	}
 	return list;
+}
+
+function parseLocal(data: unknown): ModelOption[] {
+	const rows = (data as { data?: unknown })?.data;
+	if (!Array.isArray(rows)) return [];
+	const options: ModelOption[] = [];
+	for (const row of rows) {
+		if (!row || typeof row !== 'object') continue;
+		const item = row as { id?: unknown; name?: unknown };
+		if (typeof item.id !== 'string' || !item.id.trim()) continue;
+		if (/embed|whisper|tts/i.test(item.id)) continue;
+		options.push({
+			id: item.id,
+			name: typeof item.name === 'string' && item.name.trim() ? item.name : item.id
+		});
+	}
+	return options;
 }
 
 function parseOpenRouter(data: unknown): ModelOption[] {
@@ -95,67 +112,128 @@ function parseFal(data: unknown): ModelOption[] {
  * can offer a searchable picker instead of asking for a model id from memory.
  */
 export class ModelCatalogService {
-	private cache = new Map<ModelProvider, { at: number; data: ModelsResponse }>();
+	private cache = new Map<string, { at: number; data: ModelsResponse }>();
 
 	constructor(
 		private readonly base: AppConfig,
-		private readonly fetchImpl: typeof fetch = fetch
+		private readonly fetchImpl: typeof fetch = fetch,
+		private readonly getConfig: () => AppConfig = () => base
 	) {}
 
 	async get(provider: ModelProvider): Promise<ModelsResponse> {
 		const now = Date.now();
-		const cached = this.cache.get(provider);
+		const config = this.getConfig();
+		const cacheKey =
+			provider === 'local-text'
+				? `local-text:${config.localTextBaseUrl}`
+				: provider === 'local-image'
+					? `local-image:${config.localImageBaseUrl}`
+					: provider;
+		const cached = this.cache.get(cacheKey);
 		if (cached && now - cached.at < (cached.data.source === 'live' ? LIVE_TTL_MS : FALLBACK_TTL_MS)) {
 			return cached.data;
 		}
 
 		const defaultModel =
-			provider === 'openrouter' ? this.base.defaultTextModel : this.base.defaultImageModel;
+			provider === 'openrouter'
+				? config.defaultTextModel
+				: provider === 'local-text'
+					? config.localTextModel
+					: provider === 'local-image'
+						? config.localImageModel
+						: config.defaultImageModel;
+		const fallbackModels =
+			provider === 'openrouter'
+				? FALLBACK_OPENROUTER
+				: provider === 'fal'
+					? FALLBACK_FAL
+					: []; /* local list comes from the running server only */
 		const fallback: ModelsResponse = {
 			provider,
-			models: withDefault(provider === 'openrouter' ? FALLBACK_OPENROUTER : FALLBACK_FAL, defaultModel),
+			models: withDefault(fallbackModels, defaultModel),
 			source: 'fallback',
 			defaultModel
 		};
 
 		try {
-			const live = await this.fetchLive(provider, defaultModel);
+			const live = await this.fetchLive(provider, config, defaultModel);
 			if (live.models.length > 0) {
-				this.cache.set(provider, { at: now, data: live });
+				this.cache.set(cacheKey, { at: now, data: live });
 				return live;
 			}
-			const data: ModelsResponse = { ...fallback, warning: 'The provider returned no models; showing the built-in list.' };
-			this.cache.set(provider, { at: now, data });
-			return data;
-		} catch (err) {
 			const data: ModelsResponse = {
 				...fallback,
-				warning: 'Could not reach the provider model catalog; showing the built-in list.'
+				warning: emptyCatalogWarning(provider, config)
 			};
-			this.cache.set(provider, { at: now, data });
+			this.cache.set(cacheKey, { at: now, data });
+			return data;
+		} catch {
+			const data: ModelsResponse = {
+				...fallback,
+				warning: unreachableCatalogWarning(provider, config)
+			};
+			this.cache.set(cacheKey, { at: now, data });
 			return data;
 		}
 	}
 
-	private async fetchLive(provider: ModelProvider, defaultModel: string): Promise<ModelsResponse> {
-		const url =
-			provider === 'openrouter'
-				? `${this.base.openrouterBaseUrl.replace(/\/+$/, '')}/models`
-				: 'https://api.fal.ai/v1/models?limit=200';
+	private async fetchLive(
+		provider: ModelProvider,
+		config: AppConfig,
+		defaultModel: string
+	): Promise<ModelsResponse> {
+		const headers: Record<string, string> = { accept: 'application/json' };
+		let url: string;
+		if (provider === 'openrouter') {
+			url = `${config.openrouterBaseUrl.replace(/\/+$/, '')}/models`;
+		} else if (provider === 'fal') {
+			url = 'https://api.fal.ai/v1/models?limit=200';
+		} else if (provider === 'local-text') {
+			url = `${config.localTextBaseUrl.replace(/\/+$/, '')}/models`;
+			if (config.localTextApiKey) headers.authorization = `Bearer ${config.localTextApiKey}`;
+		} else {
+			url = `${config.localImageBaseUrl.replace(/\/+$/, '')}/models`;
+			if (config.localImageApiKey) headers.authorization = `Bearer ${config.localImageApiKey}`;
+		}
 		const res = await this.fetchImpl(url, {
-			headers: { accept: 'application/json' },
+			headers,
 			signal: AbortSignal.timeout(8000)
 		});
 		if (!res.ok) throw new Error(`Model catalog request failed (${res.status})`);
 		const parsed = await res.json();
-		const raw = provider === 'openrouter' ? parseOpenRouter(parsed) : parseFal(parsed);
+		const raw =
+			provider === 'openrouter'
+				? parseOpenRouter(parsed)
+				: provider === 'fal'
+					? parseFal(parsed)
+					: parseLocal(parsed);
 		const models = withDefault(raw, defaultModel);
 		return {
 			provider,
 			models,
 			source: raw.length > 0 ? 'live' : 'fallback',
 			defaultModel,
-			...(raw.length > 0 ? {} : { warning: 'The provider returned no usable models; showing the built-in list.' })
+			...(raw.length > 0 ? {} : { warning: emptyCatalogWarning(provider, config) })
 		};
 	}
+}
+
+function emptyCatalogWarning(provider: ModelProvider, config: AppConfig): string {
+	if (provider === 'local-text') {
+		return `The local model server at ${config.localTextBaseUrl} returned no chat models.`;
+	}
+	if (provider === 'local-image') {
+		return `The local image server at ${config.localImageBaseUrl} returned no models. You can still type an image model id.`;
+	}
+	return 'The provider returned no models; showing the built-in list.';
+}
+
+function unreachableCatalogWarning(provider: ModelProvider, config: AppConfig): string {
+	if (provider === 'local-text') {
+		return `Could not reach the local model server at ${config.localTextBaseUrl}. Is LM Studio (or your server) running?`;
+	}
+	if (provider === 'local-image') {
+		return `Could not reach the local image server at ${config.localImageBaseUrl}. Is it running and does it expose /models and /images/edits?`;
+	}
+	return 'Could not reach the provider model catalog; showing the built-in list.';
 }

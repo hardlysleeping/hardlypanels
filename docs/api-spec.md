@@ -10,7 +10,7 @@ Types come from `@hardlypanels/shared`.
 ```json
 { "ok": true, "version": "0.1.0", "providers": { "text": "mock", "image": "mock", "textModel": "mock", "imageModel": "mock", "demo": true } }
 ```
-`text` ∈ `openrouter|mock`, `image` ∈ `fal|mock`, `demo` is true when either provider is mock. Values reflect the effective configuration (Settings overrides env on every request).
+`text` ∈ `openrouter|local|mock`, `image` ∈ `fal|local|mock`, `demo` is true when either provider is mock. Values reflect the effective configuration (Settings overrides env on every request).
 
 ## Settings
 
@@ -24,19 +24,28 @@ Keys and model ids are saved in SQLite (`settings` table) and applied on the nex
   "falKey": { "set": false, "masked": "", "source": "none" },
   "textModel": "google/gemini-2.5-flash-lite",
   "imageModel": "blackforestlabs/flux-3/klein/edit-image",
+  "textSource": "openrouter",
+  "localTextBaseUrl": "http://127.0.0.1:1234/v1",
+  "localTextModel": "",
+  "localTextApiKey": { "set": false, "masked": "", "source": "none" },
+  "imageSource": "fal",
+  "localImageBaseUrl": "http://127.0.0.1:8080/v1",
+  "localImageModel": "",
+  "localImageApiKey": { "set": false, "masked": "", "source": "none" },
   "defaults": { "textModel": "google/gemini-2.5-flash-lite", "imageModel": "blackforestlabs/flux-3/klein/edit-image" },
   "envLocked": { "text": false, "image": false }
 }
 ```
 - `source` ∈ `settings|env|none`.
+- `textSource` is the source the user selected for ideas (`openrouter|local|mock`); `providers.text` is the effective one, which stays `mock` until an OpenRouter key exists or the local server is selected. `imageSource` / `providers.image` work the same way for renders (`fal|local|mock`).
 - `envLocked` is true when `TEXT_PROVIDER=mock` / `IMAGE_PROVIDER=mock` pins that half to the placeholder; a saved key then cannot switch it to live.
 
 `PUT /api/settings` → 200 `SettingsResponse`.
-- Body `SettingsPatch`: any of `openrouterApiKey`, `falKey`, `textModel`, `imageModel`, `clearOpenRouterApiKey`, `clearFalKey`. Empty body → 400 `Nothing to update`.
-- Non-empty key values are trimmed and saved; `clear*` deletes the saved key; an empty or default model id resets to the built-in default. Keys from Settings take precedence over env unless env pins the provider to `mock`.
-- The Settings UI saves key fields automatically when they change (paste/blur/Enter) as well as on Save, so a key entry flips that half to live without an extra click.
+- Body `SettingsPatch`: any of `openrouterApiKey`, `falKey`, `textModel`, `imageModel`, `textProvider` (`openrouter|local|mock`), `localTextBaseUrl`, `localTextModel`, `localTextApiKey`, `imageProvider` (`fal|local|mock`), `localImageBaseUrl`, `localImageModel`, `localImageApiKey`, `clearOpenRouterApiKey`, `clearFalKey`, `clearLocalTextApiKey`, `clearLocalImageApiKey`. Empty body → 400 `Nothing to update`.
+- Non-empty key values are trimmed and saved; `clear*` deletes the saved key; an empty model id resets to the built-in default. Keys from Settings take precedence over env unless env pins the provider to `mock`. `localTextBaseUrl` / `localImageBaseUrl` must start with `http://` or `https://`.
+- The Settings UI saves OpenRouter and fal key fields automatically when they change (paste/blur/Enter); local server fields and model choices save with Save. Changing either source (`textProvider` / `imageProvider`) saves immediately and flips on the next request.
 
-`GET /api/models?provider=openrouter|fal` → 200 `ModelsResponse`; anything else → 400.
+`GET /api/models?provider=openrouter|fal|local-text|local-image` → 200 `ModelsResponse`; anything else → 400.
 ```json
 {
   "provider": "openrouter",
@@ -48,6 +57,8 @@ Keys and model ids are saved in SQLite (`settings` table) and applied on the nex
 ```
 - Public provider catalogs (no key required), cached in memory (live 30 min, fallback 2 min). OpenRouter is filtered to image-input + text-output models; fal (`limit=200` image list) to `status: active` and `category: image-to-image`. The default model is always included even if the live list omits it.
 - `source` is `live` for the fetched list and `fallback` for the curated built-in list when the provider is unreachable or returns no usable models; `warning` explains the fallback. The Settings pickers filter this list by name or id and still allow typing a custom model id.
+- `local-text` reads `GET <localTextBaseUrl>/models` (OpenAI format) and drops embedding/whisper/tts entries; the list comes from the running server, so no built-in fallback models are listed and an offline server returns an empty list with a warning. `TEXT_PROVIDER=local` uses an OpenAI-compatible `/chat/completions` request with the panel as an `image_url` data URL; an empty `localTextModel` auto-picks the first loaded chat model.
+- `local-image` reads `GET <localImageBaseUrl>/models` the same way (custom ids are still accepted). `IMAGE_PROVIDER=local` posts the source panel (and a custom branch's reference image, when present) plus the prompt as multipart form data to `<localImageBaseUrl>/images/edits` (`image`, `prompt`, `n=1`, optional `model`), with an optional `Authorization: Bearer` key, and accepts `data[0].b64_json` or `data[0].url` in the response; an empty `localImageModel` leaves the model choice to the server.
 
 ## Projects
 

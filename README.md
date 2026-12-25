@@ -21,12 +21,12 @@ npm run dev          # opens the app at http://localhost:5183
 Tests and checks:
 
 ```bash
-npm test             # shared build → 12 API tests (node:test + tsx) → svelte-check
+npm test             # shared build → 14 API tests (node:test + tsx) → svelte-check
 ```
 
 ## Live AI mode
 
-The easiest path is the in-app **Settings** page (`/settings`, also linked from the header of every screen): paste an OpenRouter key and/or a fal key — key fields save themselves when you leave them, so the status chip flips to live immediately — and choose text/image models from searchable pickers fed by each provider's live model catalog (`GET /api/models`, with a built-in fallback list when offline; custom ids still accepted). Keys are stored server-side in SQLite (masked in every API response, never sent back in full) and providers resolve on each request, so switching between demo and live AI needs no restart. Header chips say **Demo mode** only when both halves are placeholders, **Partly live** when one key is set, and **Live AI** when both are. Keys saved in Settings override `.env` values unless a provider is pinned to `mock` by environment (`envLocked` shows that in the UI).
+The easiest path is the in-app **Settings** page (`/settings`, also linked from the header of every screen). Each half is chosen independently between an API, a local OpenAI-compatible server, or built-in placeholders: ideas can use **OpenRouter API**, a **local chat server** (LM Studio at `http://127.0.0.1:1234/v1` by default; a vision-capable chat model must be loaded), or placeholders; renders can use **fal**, a **local image server** (`http://127.0.0.1:8080/v1` by default, calling `/images/edits` — LocalAI or any OpenAI-compatible image-edit server), or placeholders. Key fields save themselves when you leave them, and the source switches take effect on the next request without a restart. Models come from searchable pickers fed by each provider's live catalog (`GET /api/models` for `openrouter`, `fal`, `local-text`, `local-image`, with a fallback list when offline; custom ids still accepted). Keys are stored server-side in SQLite (masked in every API response, never sent back in full). Header chips say **Demo mode** only when both halves are placeholders, **Partly live** when one half is real, and **Live AI** when both are. Values saved in Settings override `.env` unless a provider is pinned to `mock` by environment (`envLocked` shows that in the UI).
 
 Environment variables (`.env` at the repo root or `apps/api/.env`) still work and are used as fallbacks/seed values:
 
@@ -36,7 +36,13 @@ Environment variables (`.env` at the repo root or `apps/api/.env`) still work an
 | `TEXT_MODEL` | Model id, default `google/gemini-2.5-flash-lite` |
 | `FAL_KEY` | Enables fal.ai for panel renders |
 | `IMAGE_MODEL` | Model id, default `blackforestlabs/flux-3/klein/edit-image` |
-| `TEXT_PROVIDER` / `IMAGE_PROVIDER` | `mock` or `openrouter` / `fal` to override auto-detection |
+| `TEXT_PROVIDER` / `IMAGE_PROVIDER` | `mock`, `local` or `openrouter` / `fal` to override auto-detection |
+| `LOCAL_TEXT_BASE_URL` | OpenAI-compatible chat server for local ideas, default `http://127.0.0.1:1234/v1` (LM Studio) |
+| `LOCAL_TEXT_MODEL` | Local chat model id; empty = auto-pick the first loaded chat model |
+| `LOCAL_TEXT_API_KEY` | Optional bearer key for a local server that requires one |
+| `LOCAL_IMAGE_BASE_URL` | OpenAI-compatible image server for local renders, default `http://127.0.0.1:8080/v1` |
+| `LOCAL_IMAGE_MODEL` | Local image model id; empty = let the server pick its default |
+| `LOCAL_IMAGE_API_KEY` | Optional bearer key for a local image server that requires one |
 | `HARDLYPANELS_DATA_DIR` | Where SQLite + uploads/renders live (default `<repo>/data`) |
 | `PORT` / `HOST` | API bind, default `127.0.0.1:8787` |
 

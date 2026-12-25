@@ -8,6 +8,8 @@ import { resolveConfig } from '../src/env.js';
 import { createContext, type AppContext } from '../src/context.js';
 import { createApp } from '../src/app.js';
 import { ModelCatalogService } from '../src/services/modelCatalogService.js';
+import { createTextProvider } from '../src/ai/text.js';
+import { createImageProvider } from '../src/ai/image.js';
 import type {
 	BranchIdea,
 	CustomIdeaResponse,
@@ -479,7 +481,67 @@ test('settings: keys are masked, saved to SQLite, and switch providers live with
 			reopened.db.close();
 		}
 
-		// clearing a key returns only that half to the placeholder and resetting the model uses the default
+		// switching the ideas half to a local OpenAI-compatible server works independently of renders
+		res = await localApp.request('/api/settings', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ textProvider: 'local' })
+		});
+		assert.equal(res.status, 200);
+		view = await json<SettingsResponse>(res);
+		assert.equal(view.textSource, 'local');
+		assert.equal(view.providers.text, 'local');
+		assert.equal(view.providers.image, 'fal');
+		assert.equal(view.providers.textModel, 'auto');
+		assert.equal(view.localTextBaseUrl, 'http://127.0.0.1:1234/v1');
+		assert.equal(view.providers.demo, false);
+
+		res = await localApp.request('/api/settings', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ localTextBaseUrl: 'ftp://127.0.0.1' })
+		});
+		assert.equal(res.status, 400);
+
+		// switching renders to a local OpenAI-compatible image server works independently of ideas
+		res = await localApp.request('/api/settings', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ imageProvider: 'local', localImageModel: 'local-edit' })
+		});
+		assert.equal(res.status, 200);
+		view = await json<SettingsResponse>(res);
+		assert.equal(view.imageSource, 'local');
+		assert.equal(view.providers.image, 'local');
+		assert.equal(view.providers.imageModel, 'local-edit');
+		assert.equal(view.localImageBaseUrl, 'http://127.0.0.1:8080/v1');
+		assert.equal(view.providers.demo, false);
+
+		res = await localApp.request('/api/settings', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ localImageBaseUrl: 'ftp://127.0.0.1' })
+		});
+		assert.equal(res.status, 400);
+
+		res = await localApp.request('/api/settings', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ imageProvider: 'fal', localImageModel: '' })
+		});
+		assert.equal(res.status, 200);
+		view = await json<SettingsResponse>(res);
+		assert.equal(view.providers.image, 'fal');
+		assert.equal(view.providers.imageModel, view.defaults.imageModel);
+		assert.equal(view.imageSource, 'fal');
+
+		res = await localApp.request('/api/settings', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ textProvider: 'openrouter' })
+		});
+		assert.equal(res.status, 200);
+
 		res = await localApp.request('/api/settings', {
 			method: 'PUT',
 			headers: { 'content-type': 'application/json' },
@@ -644,13 +706,19 @@ test('models: catalog route validates provider, filters live lists, and falls ba
 					{ status: 200, headers: { 'content-type': 'application/json' } }
 				);
 			}
+			if (url.includes('api.fal.ai')) {
+				return new Response(
+					JSON.stringify({
+						models: [
+							{ endpoint_id: 'acme/edit', metadata: { display_name: 'Acme Edit', category: 'image-to-image', status: 'active' } },
+							{ endpoint_id: 'acme/draft', metadata: { display_name: 'Acme Draft', category: 'image-to-image', status: 'deprecated' } }
+						]
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
 			return new Response(
-				JSON.stringify({
-					models: [
-						{ endpoint_id: 'acme/edit', metadata: { display_name: 'Acme Edit', category: 'image-to-image', status: 'active' } },
-						{ endpoint_id: 'acme/draft', metadata: { display_name: 'Acme Draft', category: 'image-to-image', status: 'deprecated' } }
-					]
-				}),
+				JSON.stringify({ data: [{ id: 'acme/local-vision' }, { id: 'text-embedding-nomic' }] }),
 				{ status: 200, headers: { 'content-type': 'application/json' } }
 			);
 		}) as typeof fetch;
@@ -674,6 +742,22 @@ test('models: catalog route validates provider, filters live lists, and falls ba
 		assert.ok(body.models.some((m) => m.id === body.defaultModel));
 		assert.ok(!body.models.some((m) => m.id === 'acme/draft'));
 
+		res = await localApp.request('/api/models?provider=local-text');
+		assert.equal(res.status, 200);
+		body = await json<ModelsResponse>(res);
+		assert.equal(body.provider, 'local-text');
+		assert.equal(body.source, 'live');
+		assert.ok(body.models.some((m) => m.id === 'acme/local-vision'));
+		assert.ok(!body.models.some((m) => m.id === 'text-embedding-nomic'));
+
+		res = await localApp.request('/api/models?provider=local-image');
+		assert.equal(res.status, 200);
+		body = await json<ModelsResponse>(res);
+		assert.equal(body.provider, 'local-image');
+		assert.equal(body.source, 'live');
+		assert.ok(body.models.some((m) => m.id === 'acme/local-vision'));
+		assert.ok(!body.models.some((m) => m.id === 'text-embedding-nomic'));
+
 		// offline catalog answers with the curated fallback list instead of failing the page
 		const offlineCtx = createContext(resolveConfig({ HARDLYPANELS_DATA_DIR: dir }));
 		try {
@@ -693,6 +777,121 @@ test('models: catalog route validates provider, filters live lists, and falls ba
 		}
 	} finally {
 		localCtx.db.close();
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});
+
+test('local text provider: talks to an OpenAI-compatible server, auto-picks a loaded model, and sends the panel image', async () => {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hardlypanels-local-'));
+	const originalFetch = globalThis.fetch;
+	const calls: Array<{ url: string; body?: Record<string, unknown> }> = [];
+	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		const url = String(input);
+		if (url.endsWith('/models')) {
+			return new Response(JSON.stringify({ data: [{ id: 'local-vision' }] }), {
+				status: 200,
+				headers: { 'content-type': 'application/json' }
+			});
+		}
+		if (url.endsWith('/chat/completions')) {
+			const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+			calls.push({ url, body });
+			const messages = body.messages as Array<{ content: unknown }>;
+			const isAnalysis = Array.isArray(messages[1].content);
+			const content = isAnalysis
+				? JSON.stringify({
+						characters: ['Mira'],
+						setting: 'rooftop at dusk',
+						visible_actions: 'holds a case',
+						emotional_state: 'wary',
+						style: 'noir ink',
+						camera: 'medium shot',
+						continuity_notes: 'same coat',
+						likely_story_context: 'handoff'
+					})
+				: JSON.stringify({
+						ideas: [
+							{ type: 'natural', title: 'She opens it', description: 'The latch clicks.', tone: 'calm', shot: 'close-up' },
+							{ type: 'drama', title: 'Footsteps', description: 'Someone is coming.', tone: 'tense', shot: 'wide' },
+							{ type: 'twist', title: 'Empty', description: 'The case is empty.', tone: 'shock', shot: 'insert' }
+						]
+					});
+			return new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
+				status: 200,
+				headers: { 'content-type': 'application/json' }
+			});
+		}
+		return new Response('not found', { status: 404 });
+	}) as typeof fetch;
+	try {
+		const config = resolveConfig({
+			HARDLYPANELS_DATA_DIR: dir,
+			TEXT_PROVIDER: 'local',
+			LOCAL_TEXT_BASE_URL: 'http://127.0.0.1:1234/v1'
+		});
+		const provider = createTextProvider(config);
+		assert.equal(provider.name, 'local');
+		const summary = await provider.analyze({ imageDataUrl: 'data:image/png;base64,AAAA' });
+		assert.equal(summary.characters[0], 'Mira');
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0].body?.model, 'local-vision');
+		assert.equal(calls[0].body?.response_format, undefined);
+		const messages = calls[0].body?.messages as Array<{ content: unknown }>;
+		assert.equal(
+			(messages[1].content as Array<{ image_url: { url: string } }>)[1].image_url.url,
+			'data:image/png;base64,AAAA'
+		);
+		const drafts = await provider.suggestBranches({ summary, instruction: 'darker' });
+		assert.equal(drafts.length, 3);
+		assert.equal(drafts[0].title, 'She opens it');
+	} finally {
+		globalThis.fetch = originalFetch;
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});
+
+test('local image provider: posts source panel and prompt to an OpenAI-compatible /images/edits endpoint', async () => {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hardlypanels-local-image-'));
+	const originalFetch = globalThis.fetch;
+	const calls: Array<{ url: string; init?: RequestInit }> = [];
+	const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		calls.push({ url: String(input), init });
+		return new Response(
+			JSON.stringify({ data: [{ b64_json: Buffer.from(pngBytes).toString('base64') }] }),
+			{ status: 200, headers: { 'content-type': 'application/json' } }
+		);
+	}) as typeof fetch;
+	try {
+		const config = resolveConfig({
+			HARDLYPANELS_DATA_DIR: dir,
+			IMAGE_PROVIDER: 'local',
+			LOCAL_IMAGE_BASE_URL: 'http://127.0.0.1:8080/v1/',
+			LOCAL_IMAGE_MODEL: 'local-edit',
+			LOCAL_IMAGE_API_KEY: 'local-secret'
+		});
+		const provider = createImageProvider(config);
+		assert.equal(provider.name, 'local');
+		const result = await provider.edit({
+			sourceDataUrl: `data:image/png;base64,${Buffer.from(pngBytes).toString('base64')}`,
+			referenceDataUrl: `data:image/png;base64,${Buffer.from(pngBytes).toString('base64')}`,
+			prompt: 'next beat'
+		});
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0].url, 'http://127.0.0.1:8080/v1/images/edits');
+		assert.equal(calls[0].init?.method, 'POST');
+		const headers = calls[0].init?.headers as Record<string, string>;
+		assert.equal(headers.authorization, 'Bearer local-secret');
+		const form = calls[0].init?.body as FormData;
+		assert.equal(form.get('prompt'), 'next beat');
+		assert.equal(form.get('model'), 'local-edit');
+		assert.equal(form.get('n'), '1');
+		assert.equal(form.getAll('image').length, 2);
+		assert.equal(result.ext, 'png');
+		assert.deepEqual(new Uint8Array(result.data), pngBytes);
+		assert.equal(result.costUsd, 0);
+	} finally {
+		globalThis.fetch = originalFetch;
 		await fs.rm(dir, { recursive: true, force: true });
 	}
 });

@@ -14,7 +14,7 @@ import { safeErrorMessage } from '../utils/errors.js';
 import type { AppConfig } from '../env.js';
 
 export interface TextProvider {
-	name: 'openrouter' | 'mock';
+	name: 'openrouter' | 'local' | 'mock';
 	analyze(input: { imageDataUrl: string; note?: string }): Promise<SceneSummary>;
 	suggestBranches(input: { summary: SceneSummary; instruction?: string }): Promise<IdeaDraft[]>;
 }
@@ -26,31 +26,34 @@ interface ChatMessage {
 
 async function chatJson(opts: {
 	baseUrl: string;
-	apiKey: string;
+	apiKey?: string;
 	model: string;
 	messages: ChatMessage[];
 	temperature: number;
 	maxTokens: number;
 	timeoutMs?: number;
+	responseFormat?: boolean;
 }): Promise<unknown> {
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 60_000);
 	try {
+		const headers: Record<string, string> = {
+			'content-type': 'application/json',
+			'http-referer': 'https://hardlypanels.local',
+			'x-title': 'HardlyPanels'
+		};
+		if (opts.apiKey) headers.authorization = `Bearer ${opts.apiKey}`;
+		const body: Record<string, unknown> = {
+			model: opts.model,
+			messages: opts.messages,
+			temperature: opts.temperature,
+			max_tokens: opts.maxTokens
+		};
+		if (opts.responseFormat !== false) body.response_format = { type: 'json_object' };
 		const res = await fetch(`${opts.baseUrl}/chat/completions`, {
 			method: 'POST',
-			headers: {
-				authorization: `Bearer ${opts.apiKey}`,
-				'content-type': 'application/json',
-				'http-referer': 'https://hardlypanels.local',
-				'x-title': 'HardlyPanels'
-			},
-			body: JSON.stringify({
-				model: opts.model,
-				messages: opts.messages,
-				temperature: opts.temperature,
-				max_tokens: opts.maxTokens,
-				response_format: { type: 'json_object' }
-			}),
+			headers,
+			body: JSON.stringify(body),
 			signal: controller.signal
 		});
 		if (!res.ok) {
@@ -66,6 +69,7 @@ async function chatJson(opts: {
 		return parseJsonLoose(text);
 	} catch (err) {
 		if (err instanceof Error && err.name === 'AbortError') throw new Error('Text model request timed out');
+		if (err instanceof TypeError) throw new Error(`Could not reach the model server at ${opts.baseUrl}`);
 		throw new Error(safeErrorMessage(err));
 	} finally {
 		clearTimeout(timer);
@@ -112,6 +116,80 @@ export function createOpenRouterTextProvider(config: AppConfig): TextProvider {
 	};
 }
 
+async function firstLocalModel(baseUrl: string, apiKey: string): Promise<string> {
+	const headers: Record<string, string> = { accept: 'application/json' };
+	if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+	const res = await fetch(`${baseUrl}/models`, { headers, signal: AbortSignal.timeout(6000) });
+	if (!res.ok) throw new Error(`Local model server answered ${res.status} for /models at ${baseUrl}`);
+	const json = (await res.json()) as { data?: Array<{ id?: unknown }> };
+	const first = Array.isArray(json.data) ? json.data.find((m) => typeof m?.id === 'string') : undefined;
+	if (!first || typeof first.id !== 'string') {
+		throw new Error(`No local model is loaded at ${baseUrl}. Load one in LM Studio, then pick it in Settings.`);
+	}
+	return first.id;
+}
+
+export function createLocalTextProvider(config: AppConfig): TextProvider {
+	const baseUrl = config.localTextBaseUrl;
+	const apiKey = config.localTextApiKey;
+	const request = async (
+		messages: ChatMessage[],
+		temperature: number,
+		maxTokens: number
+	): Promise<unknown> => {
+		const model = config.localTextModel.trim() || (await firstLocalModel(baseUrl, apiKey));
+		try {
+			return await chatJson({
+				baseUrl,
+				apiKey: apiKey || undefined,
+				model,
+				messages,
+				temperature,
+				maxTokens,
+				timeoutMs: 180_000,
+				responseFormat: false
+			});
+		} catch (err) {
+			const message = safeErrorMessage(err);
+			if (/Could not reach the model server/.test(message)) {
+				throw new Error(`${message}. Is LM Studio (or your local server) running with its server enabled?`);
+			}
+			throw new Error(message);
+		}
+	};
+	return {
+		name: 'local',
+		async analyze({ imageDataUrl, note }) {
+			const raw = await request(
+				[
+					{ role: 'system', content: analysisSystemPrompt() },
+					{
+						role: 'user',
+						content: [
+							{ type: 'text', text: analysisUserPrompt(note) },
+							{ type: 'image_url', image_url: { url: imageDataUrl } }
+						]
+					}
+				],
+				0.2,
+				700
+			);
+			return normalizeSceneSummary(raw);
+		},
+		async suggestBranches({ summary, instruction }) {
+			const raw = await request(
+				[
+					{ role: 'system', content: branchSystemPrompt() },
+					{ role: 'user', content: branchUserPrompt(summary, instruction) }
+				],
+				0.8,
+				900
+			);
+			return normalizeIdeas(raw, instruction, summary);
+		}
+	};
+}
+
 export function createMockTextProvider(): TextProvider {
 	return {
 		name: 'mock',
@@ -135,7 +213,9 @@ export function createMockTextProvider(): TextProvider {
 }
 
 export function createTextProvider(config: AppConfig): TextProvider {
-	return config.textProvider === 'openrouter' ? createOpenRouterTextProvider(config) : createMockTextProvider();
+	if (config.textProvider === 'openrouter') return createOpenRouterTextProvider(config);
+	if (config.textProvider === 'local') return createLocalTextProvider(config);
+	return createMockTextProvider();
 }
 
 export function ideaLabel(idea: Pick<BranchIdea, 'title'>): string {
