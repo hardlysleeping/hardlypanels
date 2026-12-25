@@ -1,0 +1,17 @@
+# deps
+node_modules/
+
+# builds
+dist/
+build/
+.svelte-kit/
+
+# local data (SQLite + uploaded/rendered files)
+data/
+
+# env & local noise
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store

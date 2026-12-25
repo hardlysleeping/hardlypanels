@@ -1,0 +1,54 @@
+import { Hono } from 'hono';
+import type { IdeasResponse, PanelDetail } from '@hardlypanels/shared';
+import { badRequest, notFound } from '../utils/errors.js';
+import type { AppContext } from '../context.js';
+
+export function registerPanelRoutes(app: Hono, ctx: AppContext): void {
+	app.get('/api/panels/:id', (c) => {
+		const panel = ctx.repo.getPanel(c.req.param('id'));
+		if (!panel) throw notFound('Panel not found');
+		const detail: PanelDetail = {
+			panel,
+			ideas: ctx.repo.listIdeasForPanel(panel.id),
+			renders: ctx.repo.listRendersForPanel(panel.id)
+		};
+		return c.json(detail);
+	});
+
+	app.post('/api/panels/:id/ideas', async (c) => {
+		const panelId = c.req.param('id');
+		let body: Record<string, unknown> = {};
+		try {
+			const parsed = await c.req.json();
+			if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed as Record<string, unknown>;
+		} catch {
+			body = {};
+		}
+		if (body.instruction !== undefined && typeof body.instruction !== 'string') {
+			throw badRequest('instruction must be text');
+		}
+		const instruction = typeof body.instruction === 'string' ? body.instruction : undefined;
+		const result: IdeasResponse = await ctx.ideas.generate(panelId, instruction);
+		return c.json(result);
+	});
+
+	app.post('/api/panels/:id/render', async (c) => {
+		let body: Record<string, unknown> = {};
+		try {
+			const parsed = await c.req.json();
+			if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed as Record<string, unknown>;
+		} catch {
+			throw badRequest('Expected a JSON body with ideaIds');
+		}
+		const ideaIds = body.ideaIds;
+		if (!Array.isArray(ideaIds) || !ideaIds.every((id) => typeof id === 'string')) {
+			throw badRequest('ideaIds must be a list of idea ids');
+		}
+		if (body.prompt !== undefined && typeof body.prompt !== 'string') throw badRequest('prompt must be text');
+		const renders = ctx.renders.requestRenders(c.req.param('id'), {
+			ideaIds: ideaIds as string[],
+			prompt: typeof body.prompt === 'string' ? body.prompt : undefined
+		});
+		return c.json({ renders }, 202);
+	});
+}

@@ -1,0 +1,229 @@
+/**
+ * Shared contracts between the API and the web client.
+ * Pure data + constants: no runtime dependencies, safe in both Node and the browser.
+ */
+
+export const BRANCH_TYPES = ['natural', 'drama', 'twist'] as const;
+export type CoreBranchType = (typeof BRANCH_TYPES)[number];
+export type BranchType = CoreBranchType | 'custom';
+
+export const BRANCH_META: Record<CoreBranchType, { label: string; blurb: string }> = {
+	natural: { label: 'Natural', blurb: 'Most likely next beat' },
+	drama: { label: 'Drama', blurb: 'Emotion turned up' },
+	twist: { label: 'Twist', blurb: 'Surprise, reveal or interruption' }
+};
+
+export const CUSTOM_BRANCH_META = { label: 'Custom', blurb: 'Your prompt or reference image' } as const;
+
+export function branchMeta(type: BranchType): { label: string; blurb: string } {
+	return type !== 'custom' && type in BRANCH_META ? BRANCH_META[type as CoreBranchType] : CUSTOM_BRANCH_META;
+}
+
+export const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
+export const UPLOAD_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
+export const MAX_IDEAS_PER_RENDER = 3;
+export const MAX_CUSTOM_PROMPT_CHARS = 2000;
+
+export interface SceneSummary {
+	characters: string[];
+	setting: string;
+	visible_actions: string;
+	emotional_state: string;
+	style: string;
+	camera: string;
+	continuity_notes: string;
+	likely_story_context: string;
+}
+
+export interface BranchIdea {
+	id: string;
+	panelId: string;
+	branchType: BranchType;
+	title: string;
+	description: string;
+	shotSuggestion: string;
+	tone: string;
+	/** Uploaded image used as the basis for a custom branch, served at /files/uploads/... */
+	referenceImageUrl: string | null;
+	createdAt: string;
+}
+
+export type RenderStatus = 'pending' | 'done' | 'failed';
+
+export interface Render {
+	id: string;
+	panelId: string;
+	branchIdeaId: string;
+	promptUsed: string;
+	imageUrl: string | null;
+	status: RenderStatus;
+	error: string | null;
+	costUsd: number;
+	selectedPanelId: string | null;
+	createdAt: string;
+	idea: Pick<
+		BranchIdea,
+		'id' | 'branchType' | 'title' | 'description' | 'tone' | 'shotSuggestion' | 'referenceImageUrl'
+	> | null;
+}
+
+export interface Panel {
+	id: string;
+	projectId: string;
+	parentPanelId: string | null;
+	parentRenderId: string | null;
+	imageUrl: string;
+	sourceType: 'upload' | 'generated';
+	sceneSummary: SceneSummary | null;
+	userNote: string | null;
+	selectedBranchLabel: string | null;
+	createdAt: string;
+}
+
+export interface Project {
+	id: string;
+	title: string;
+	createdAt: string;
+	updatedAt: string;
+}
+
+export interface ProjectSummary extends Project {
+	currentPanel: Panel | null;
+	panelCount: number;
+}
+
+export interface ProjectDetail {
+	project: Project;
+	currentPanel: Panel | null;
+	currentPanelId: string | null;
+}
+
+export interface PanelDetail {
+	panel: Panel;
+	ideas: BranchIdea[];
+	renders: Render[];
+}
+
+export interface TreePanel extends Panel {
+	ideas: BranchIdea[];
+	renders: Render[];
+	children: TreePanel[];
+}
+
+export interface Breadcrumb {
+	id: string;
+	label: string;
+}
+
+export interface ProjectTree {
+	project: Project;
+	currentPanelId: string | null;
+	roots: TreePanel[];
+	breadcrumb: Breadcrumb[];
+}
+
+export interface ProviderInfo {
+	text: 'openrouter' | 'mock';
+	image: 'fal' | 'mock';
+	textModel: string;
+	imageModel: string;
+	demo: boolean;
+}
+
+export interface HealthResponse {
+	ok: true;
+	version: string;
+	providers: ProviderInfo;
+}
+
+export interface SecretStatus {
+	/** True when a key is available from the in-app settings or the environment. */
+	set: boolean;
+	/** Masked preview (first/last few characters) — never the full key. */
+	masked: string;
+	source: 'settings' | 'env' | 'none';
+}
+
+export interface SettingsResponse {
+	providers: ProviderInfo;
+	openrouterApiKey: SecretStatus;
+	falKey: SecretStatus;
+	textModel: string;
+	imageModel: string;
+	defaults: {
+		textModel: string;
+		imageModel: string;
+	};
+	/** Provider halves that an environment variable has pinned to mock. */
+	envLocked: {
+		text: boolean;
+		image: boolean;
+	};
+}
+
+export interface SettingsPatch {
+	openrouterApiKey?: string;
+	falKey?: string;
+	textModel?: string;
+	imageModel?: string;
+	clearOpenRouterApiKey?: boolean;
+	clearFalKey?: boolean;
+}
+
+export interface CustomIdeaResponse {
+	idea: BranchIdea;
+}
+
+export type ModelProvider = 'openrouter' | 'fal';
+
+export interface ModelOption {
+	/** Model id as the provider expects it (e.g. `google/gemini-2.5-flash-lite`). */
+	id: string;
+	/** Human-friendly display name. */
+	name: string;
+}
+
+export interface ModelsResponse {
+	provider: ModelProvider;
+	models: ModelOption[];
+	/** `live` when fetched from the provider's public catalog, `fallback` when offline/curated. */
+	source: 'live' | 'fallback';
+	defaultModel: string;
+	warning?: string;
+}
+
+export interface ApiErrorBody {
+	error: {
+		code: string;
+		message: string;
+	};
+}
+
+export interface UploadPanelResponse {
+	panel: Panel;
+	analysisError?: string;
+}
+
+export interface IdeasResponse {
+	ideas: BranchIdea[];
+	sceneSummary: SceneSummary;
+}
+
+export interface RenderRequestResponse {
+	renders: Render[];
+}
+
+export interface SelectRenderResponse {
+	panel: Panel;
+	currentPanelId: string;
+}
+
+export interface ProjectsResponse {
+	projects: ProjectSummary[];
+}
+
+export function panelLabel(panel: Pick<Panel, 'selectedBranchLabel' | 'sourceType' | 'createdAt'>, index?: number): string {
+	if (panel.selectedBranchLabel) return panel.selectedBranchLabel;
+	if (panel.sourceType === 'upload') return 'Starting panel';
+	return typeof index === 'number' ? `Branch ${index + 1}` : 'Branch';
+}

@@ -1,0 +1,19 @@
+{
+	"name": "hardlypanels",
+	"private": true,
+	"version": "0.1.0",
+	"workspaces": [
+		"packages/*",
+		"apps/*"
+	],
+	"scripts": {
+		"build": "npm run build -w @hardlypanels/shared && npm run build -w @hardlypanels/api && npm run build -w @hardlypanels/web",
+		"dev": "npm run build -w @hardlypanels/shared && concurrently -n api,web -c cyan,magenta \"npm run dev -w @hardlypanels/api\" \"npm run dev -w @hardlypanels/web\"",
+		"start": "npm run start -w @hardlypanels/api",
+		"test": "npm run build -w @hardlypanels/shared && npm run test -w @hardlypanels/api && npm run check -w @hardlypanels/web",
+		"check": "npm run check -w @hardlypanels/web"
+	},
+	"devDependencies": {
+		"concurrently": "^9.2.1"
+	}
+}

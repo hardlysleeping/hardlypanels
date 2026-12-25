@@ -1,0 +1,145 @@
+import type { BranchIdea, SceneSummary } from '@hardlypanels/shared';
+import {
+	analysisSystemPrompt,
+	analysisUserPrompt,
+	branchSystemPrompt,
+	branchUserPrompt,
+	defaultIdeaDrafts,
+	normalizeIdeas,
+	normalizeSceneSummary,
+	type IdeaDraft
+} from './prompts.js';
+import { parseJsonLoose } from '../utils/json.js';
+import { safeErrorMessage } from '../utils/errors.js';
+import type { AppConfig } from '../env.js';
+
+export interface TextProvider {
+	name: 'openrouter' | 'mock';
+	analyze(input: { imageDataUrl: string; note?: string }): Promise<SceneSummary>;
+	suggestBranches(input: { summary: SceneSummary; instruction?: string }): Promise<IdeaDraft[]>;
+}
+
+interface ChatMessage {
+	role: 'system' | 'user';
+	content: string | Array<Record<string, unknown>>;
+}
+
+async function chatJson(opts: {
+	baseUrl: string;
+	apiKey: string;
+	model: string;
+	messages: ChatMessage[];
+	temperature: number;
+	maxTokens: number;
+	timeoutMs?: number;
+}): Promise<unknown> {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 60_000);
+	try {
+		const res = await fetch(`${opts.baseUrl}/chat/completions`, {
+			method: 'POST',
+			headers: {
+				authorization: `Bearer ${opts.apiKey}`,
+				'content-type': 'application/json',
+				'http-referer': 'https://hardlypanels.local',
+				'x-title': 'HardlyPanels'
+			},
+			body: JSON.stringify({
+				model: opts.model,
+				messages: opts.messages,
+				temperature: opts.temperature,
+				max_tokens: opts.maxTokens,
+				response_format: { type: 'json_object' }
+			}),
+			signal: controller.signal
+		});
+		if (!res.ok) {
+			const detail = (await res.text().catch(() => '')).slice(0, 200);
+			throw new Error(`Text model request failed (${res.status})${detail ? `: ${detail}` : ''}`);
+		}
+		const json = (await res.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
+		const content = json.choices?.[0]?.message?.content;
+		const text = typeof content === 'string' ? content : Array.isArray(content)
+			? content.map((part) => (part && typeof part === 'object' && 'text' in part ? String((part as { text: unknown }).text) : '')).join('')
+			: '';
+		if (!text.trim()) throw new Error('Text model returned an empty response');
+		return parseJsonLoose(text);
+	} catch (err) {
+		if (err instanceof Error && err.name === 'AbortError') throw new Error('Text model request timed out');
+		throw new Error(safeErrorMessage(err));
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+export function createOpenRouterTextProvider(config: AppConfig): TextProvider {
+	return {
+		name: 'openrouter',
+		async analyze({ imageDataUrl, note }) {
+			const raw = await chatJson({
+				baseUrl: config.openrouterBaseUrl,
+				apiKey: config.openrouterApiKey,
+				model: config.textModel,
+				messages: [
+					{ role: 'system', content: analysisSystemPrompt() },
+					{
+						role: 'user',
+						content: [
+							{ type: 'text', text: analysisUserPrompt(note) },
+							{ type: 'image_url', image_url: { url: imageDataUrl } }
+						]
+					}
+				],
+				temperature: 0.2,
+				maxTokens: 700
+			});
+			return normalizeSceneSummary(raw);
+		},
+		async suggestBranches({ summary, instruction }) {
+			const raw = await chatJson({
+				baseUrl: config.openrouterBaseUrl,
+				apiKey: config.openrouterApiKey,
+				model: config.textModel,
+				messages: [
+					{ role: 'system', content: branchSystemPrompt() },
+					{ role: 'user', content: branchUserPrompt(summary, instruction) }
+				],
+				temperature: 0.8,
+				maxTokens: 900
+			});
+			return normalizeIdeas(raw, instruction, summary);
+		}
+	};
+}
+
+export function createMockTextProvider(): TextProvider {
+	return {
+		name: 'mock',
+		async analyze({ note }) {
+			const direction = note?.trim();
+			return normalizeSceneSummary({
+				characters: ['the lead character'],
+				setting: direction ? `the same scene, shaped by the note: ${direction}` : 'a quiet room that hints at the last panel',
+				visible_actions: 'a figure caught mid-beat, looking toward what comes next',
+				emotional_state: direction ? direction : 'tense anticipation',
+				style: 'inked comic art, bold shadows, limited palette',
+				camera: 'medium shot',
+				continuity_notes: 'keep the same lead character, outfit, palette and line style',
+				likely_story_context: direction ? `The next beat should follow the user's direction: ${direction}` : 'The story is at a turning point'
+			});
+		},
+		async suggestBranches({ summary, instruction }) {
+			return normalizeIdeas(null, instruction, summary);
+		}
+	};
+}
+
+export function createTextProvider(config: AppConfig): TextProvider {
+	return config.textProvider === 'openrouter' ? createOpenRouterTextProvider(config) : createMockTextProvider();
+}
+
+export function ideaLabel(idea: Pick<BranchIdea, 'title'>): string {
+	return idea.title.trim().slice(0, 60);
+}
+
+export { defaultIdeaDrafts };
