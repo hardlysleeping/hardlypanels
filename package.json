@@ -11,6 +11,7 @@
 		"dev": "npm run build -w @hardlypanels/shared && concurrently -n api,web -c cyan,magenta \"npm run dev -w @hardlypanels/api\" \"npm run dev -w @hardlypanels/web\"",
 		"start": "npm run start -w @hardlypanels/api",
 		"test": "npm run build -w @hardlypanels/shared && npm run test -w @hardlypanels/api && npm run check -w @hardlypanels/web",
+		"test:browser": "node scripts/browser-regression.mjs",
 		"check": "npm run check -w @hardlypanels/web"
 	},
 	"devDependencies": {

@@ -3,7 +3,7 @@
 	import { page } from '$app/state';
 	import type { ProjectTree, TreePanel } from '@hardlypanels/shared';
 	import { api, branchLabel, buildStorySteps, errorMessage, previewItemsFromSteps, type StoryStep } from '#lib';
-	import { stitchPanelsToPng } from '#lib/stitch.js';
+	import { reviewPanelLettering, stitchPanelsToPng } from '#lib/stitch.js';
 	import BrandMark from '#lib/components/BrandMark.svelte';
 	import Lightbox from '#lib/components/Lightbox.svelte';
 	import Spinner from '#lib/components/Spinner.svelte';
@@ -18,6 +18,8 @@
 	let stitchError = $state('');
 	let stitchLoaded = $state(0);
 	let stitchTotal = $state(0);
+	let letteringIssues = $state<Array<{ panelId: string; index: number; warnings: string[] }>>([]);
+	let reviewToken = 0;
 
 	function allNodes(roots: TreePanel[]): TreePanel[] {
 		const out: TreePanel[] = [];
@@ -62,6 +64,16 @@
 	const previewItems = $derived(previewItemsFromSteps(pathSteps));
 	const panelCount = $derived(tree ? allNodes(tree.roots).length : 0);
 	const isWebtoon = $derived(tree?.project.format === 'webtoon');
+
+	$effect(() => {
+		const panels = pathSteps.map((step) => step.panel);
+		const token = ++reviewToken;
+		letteringIssues = [];
+		if (panels.length === 0) return;
+		void reviewPanelLettering(panels).then((issues) => {
+			if (token === reviewToken) letteringIssues = issues;
+		});
+	});
 
 	async function downloadStrip(): Promise<void> {
 		if (stitching || pathSteps.length === 0) return;
@@ -199,6 +211,20 @@
 					</div>
 					{#if stitchError}
 						<p class="notice notice-error mt-2" role="alert">{stitchError}</p>
+					{/if}
+					{#if letteringIssues.length > 0}
+						<div class="notice mt-2 border-ember/50 bg-ember/5" role="status" aria-live="polite">
+							<div class="min-w-0">
+								<p class="text-sm font-semibold text-cream">Check lettering before export</p>
+								<ul class="mt-1 list-disc space-y-0.5 pl-5 text-xs leading-relaxed">
+									{#each letteringIssues as issue (issue.panelId)}
+										{#each issue.warnings as warning (warning)}
+											<li>Panel {issue.index + 1}: {warning}</li>
+										{/each}
+									{/each}
+								</ul>
+							</div>
+						</div>
 					{/if}
 				{/if}
 			</div>

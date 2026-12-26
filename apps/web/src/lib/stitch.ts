@@ -71,6 +71,31 @@ function canvasToPng(canvas: HTMLCanvasElement): Promise<Blob> {
 	});
 }
 
+export async function reviewPanelLettering(
+	panels: Panel[]
+): Promise<Array<{ panelId: string; index: number; warnings: string[] }>> {
+	const issues: Array<{ panelId: string; index: number; warnings: string[] }> = [];
+	for (let i = 0; i < panels.length; i++) {
+		const panel = panels[i];
+		const layout = layoutFor(panel);
+		if (layout.letters.length === 0) continue;
+		try {
+			const image = await loadImage(panel.imageUrl, i, panels.length);
+			const ratio = image.naturalHeight / image.naturalWidth;
+			const { warnings } = compose(
+				layout,
+				ratio,
+				panel.sceneSummary?.placement?.avoid,
+				!panel.layout
+			);
+			if (warnings.length > 0) issues.push({ panelId: panel.id, index: i, warnings });
+		} catch {
+			// The export itself reports image loading failures.
+		}
+	}
+	return issues;
+}
+
 export async function stitchPanelsToPng(panels: Panel[], opts?: StitchOptions): Promise<Blob> {
 	const urls = panels.map(panel=>panel.imageUrl);
 	if (typeof document === 'undefined') {

@@ -56,6 +56,10 @@ function overlap(a: Region, b: Region) {
 	);
 }
 
+function containsPoint(box: Region, x: number, y: number) {
+	return x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h;
+}
+
 function place(l: Letter, w: number, h: number, avoid: Region[], auto: boolean, inset: number) {
 	const candidates = [[l.x, l.y]];
 	if (auto) for (const y of [12, 30, 50, 70, 88]) for (const x of [20, 50, 80]) candidates.push([x, y]);
@@ -88,7 +92,9 @@ export function compose(layout: Layout, ratio: number, regions: Region[] = [], a
 	} else if (style === 'cinematic') {
 		markup.push(`<path d="M0 0H1000V${H * 0.07}H0Z M0 ${H * 0.93}H1000V${H}H0Z" fill="black"/>`);
 	}
+	let index = 0;
 	for (const l of letters) {
+		const line = ++index;
 		const effect = l.kind === 'effect',
 			caption = l.kind === 'caption';
 		const size = l.size * 10;
@@ -100,13 +106,18 @@ export function compose(layout: Layout, ratio: number, regions: Region[] = [], a
 		const w = width + (caption || effect ? 48 : 96);
 		const h = lines.length * lineHeight + (caption || effect ? 32 : 68);
 		const inset = style === 'cinematic' ? 9 : 3;
-		const { box, collision } = place(l, w / 10, (h / H) * 100, avoid, auto, inset);
+		const { box } = place(l, w / 10, (h / H) * 100, avoid, auto, inset);
+		if (regions.some((region) => overlap(box, region) > 1))
+			warnings.add(`Line ${line} overlaps protected artwork.`);
+		boxes.forEach((other, earlier) => {
+			if (overlap(box, other) > 1) warnings.add(`Line ${line} overlaps line ${earlier + 1}.`);
+		});
 		boxes.push(box);
 		avoid.push(box);
-		if (collision > 1)
-			warnings.add('Text overlaps protected artwork or another line. Move it or shorten the line.');
 		if (box.h > 100 - 2 * inset)
-			warnings.add('Text is too tall for this panel. Shorten it or reduce the size.');
+			warnings.add(`Line ${line} is too tall for this panel. Shorten it or reduce the size.`);
+		if (auto && regions.length === 0 && letters.length > 0)
+			warnings.add('Automatic placement has no protected areas from the scene read. Check the balloons by eye.');
 		if (!l.text.trim() || (auto && box.h > 100 - 2 * inset)) continue;
 		const x = box.x * 10,
 			y = (box.y * H) / 100,
@@ -122,6 +133,18 @@ export function compose(layout: Layout, ratio: number, regions: Region[] = [], a
 			py = (-dx / distance) * 28;
 		const tail = `M${cx + px} ${cy + py} L${cx + dx} ${cy + dy} L${cx - px} ${cy - py}`;
 		const shape = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${caption ? 3 : Math.min(w, h) * 0.39}"`;
+		if (l.kind === 'speech' || l.kind === 'thought') {
+			if (containsPoint(box, l.tx, l.ty)) {
+				warnings.add(`Line ${line}'s speaker tail is hidden inside its balloon.`);
+			} else {
+				const target = boxes.findIndex((other, j) => j !== index - 1 && containsPoint(other, l.tx, l.ty));
+				if (target >= 0) {
+					warnings.add(`Line ${line}'s speaker tail points into line ${target + 1}.`);
+				} else if (auto && regions.length > 0 && !regions.some((region) => containsPoint(region, l.tx, l.ty))) {
+					warnings.add(`Line ${line}'s speaker tail does not land on a marked face or figure.`);
+				}
+			}
+		}
 		if (!effect) {
 			markup.push(`<g stroke="#101015" stroke-width="5" fill="${fill}">`);
 			if (l.kind === 'speech') markup.push(`<path d="${tail}"/>`);

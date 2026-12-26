@@ -179,6 +179,22 @@
 					Suggestions replace the draft lines. Cancel to keep the saved version.
 				</p>
 			{/if}
+			{#if draft.letters.length > 0}
+				<button
+					class="btn btn-sm"
+					disabled={pending || !ratio}
+					onclick={() => {
+						auto = true;
+						message = '';
+					}}
+				>
+					Reflow lines
+				</button>
+				<p class="text-xs text-muted">
+					Reflow moves each line to the nearest clear spot around faces and other lines. Your text
+					stays the same.
+				</p>
+			{/if}
 			<div class="flex flex-wrap gap-1">
 				{#each kinds as kind (kind)}
 					<button

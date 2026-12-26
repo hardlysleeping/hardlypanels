@@ -1914,6 +1914,12 @@ test('summary provenance: mock summaries are re-analyzed by a live provider; SVG
 		assert.match(JSON.stringify(ideaRequests[1]), /Where is my train/);
 		assert.doesNotMatch(JSON.stringify(ideaRequests[1]), /Wait!/);
 
+		// A follow-up ideas read must not replace the manual layout with the summary's letters.
+		const afterCachedRead = await json<PanelDetail>(await localApp.request(`/api/panels/${panel.id}`));
+		assert.deepEqual(afterCachedRead.panel.layout, manual);
+		assert.equal(afterCachedRead.panel.sceneSummary?.placement?.letters[0].text, 'Wait!');
+		assert.equal(afterCachedRead.panel.sceneSummary?.placement?.style, 'classic');
+
 		// PATCH edits win after auto-fill.
 		res = await localApp.request(`/api/projects/${projectId}`, {
 			method: 'PATCH',
@@ -1925,8 +1931,28 @@ test('summary provenance: mock summaries are re-analyzed by a live provider; SVG
 		assert.equal(editedBible.project.stylePrompt, 'user locked style');
 		assert.deepEqual(editedBible.project.cast, ['User cast member']);
 
+		// A later vision read (new model revision) changes the summary placement but leaves manual layout intact.
+		res = await localApp.request('/api/settings', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ textProvider: 'local', localTextModel: 'vision-live-2' })
+		});
+		assert.equal(res.status, 200);
+		res = await localApp.request(`/api/panels/${panel.id}/ideas`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: '{}'
+		});
+		assert.equal(res.status, 200);
+		const regeneratedAgain = await json<IdeasResponse>(res);
+		assert.equal(analysisCalls, 2);
+		assert.equal(localCtx.repo.getSummarySource(panel.id), 'live:local:vision-live-2');
+		const afterLaterRead = await json<PanelDetail>(await localApp.request(`/api/panels/${panel.id}`));
+		assert.deepEqual(afterLaterRead.panel.layout, manual);
+		assert.equal(afterLaterRead.panel.sceneSummary?.placement?.letters[0].text, 'Wait!');
+
 		// A generated SVG panel derives its summary from the parent/idea and never reaches vision.
-		const idea = regenerated.ideas[0];
+		const idea = regeneratedAgain.ideas[0];
 		res = await localApp.request(`/api/panels/${panel.id}/render`, {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },

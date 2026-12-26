@@ -25,7 +25,7 @@
 		type StepBranch,
 		type StoryStep
 	} from '#lib';
-	import { stitchPanelsToPng } from '#lib/stitch.js';
+	import { reviewPanelLettering, stitchPanelsToPng } from '#lib/stitch.js';
 	import BrandMark from '#lib/components/BrandMark.svelte';
 	import LetterEditor from '#lib/components/LetterEditor.svelte';
 	import CustomBranchCard from '#lib/components/CustomBranchCard.svelte';
@@ -93,6 +93,8 @@
 	let stripBusy = $state(false);
 	let stripError = $state('');
 	let stripNotice = $state('');
+	let stripIssues = $state<Array<{ panelId: string; index: number; warnings: string[] }>>([]);
+	let stripReviewToken = 0;
 
 	// Story continuity (project bible)
 	let storyOpen = $state(false);
@@ -149,6 +151,15 @@
 			.map((id) => byId.get(id))
 			.filter((step): step is StoryStep => !!step);
 		return ordered.length > 0 ? ordered : storySteps.filter((step) => step.onPath);
+	});
+	$effect(() => {
+		const panels = isWebtoon ? pathSteps.map((step) => step.panel) : [];
+		const token = ++stripReviewToken;
+		stripIssues = [];
+		if (panels.length === 0) return;
+		void reviewPanelLettering(panels).then((issues) => {
+			if (token === stripReviewToken) stripIssues = issues;
+		});
 	});
 	const timelinePreview = $derived(previewItemsFromSteps(storySteps));
 	const doneRenders = $derived(renders.filter((render) => render.status === 'done' && render.imageUrl));
@@ -946,6 +957,20 @@
 					{/if}
 					{#if stripNotice}
 						<p class="notice notice-ok mt-2" role="status" aria-live="polite">{stripNotice}</p>
+					{/if}
+					{#if isWebtoon && stripIssues.length > 0}
+						<div class="notice mt-2 border-ember/50 bg-ember/5" role="status" aria-live="polite">
+							<div class="min-w-0">
+								<p class="text-sm font-semibold text-cream">Check lettering before export</p>
+								<ul class="mt-1 list-disc space-y-0.5 pl-5 text-xs leading-relaxed">
+									{#each stripIssues as issue (issue.panelId)}
+										{#each issue.warnings as warning (warning)}
+											<li>Panel {issue.index + 1}: {warning}</li>
+										{/each}
+									{/each}
+								</ul>
+							</div>
+						</div>
 					{/if}
 					{#if currentPanel.sceneSummary}
 						<div class="mt-3">
