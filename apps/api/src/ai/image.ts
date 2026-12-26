@@ -191,7 +191,10 @@ function sanitizeOpenRouterDetail(detail: string, apiKey: string): string {
 
 function openRouterImageFailure(status: number, rawDetail: string, apiKey: string): Error {
 	if (status === 401) return new Error('OpenRouter rejected the API key (401) — check the key in Settings');
-	if (status === 402) return new Error('OpenRouter account has insufficient credits for image generation (402)');
+	if (status === 402)
+		return new Error(
+			'OpenRouter requires at least $1.00 available credits for image generation (402) — add credits at openrouter.ai/settings/credits'
+		);
 	if (status === 403) return new Error('OpenRouter refused the image request (403) — check the API key and its limits');
 	if (status === 429) return new Error('OpenRouter rate-limited the image request (429) — try again in a moment');
 	const detail = sanitizeOpenRouterDetail(rawDetail, apiKey);

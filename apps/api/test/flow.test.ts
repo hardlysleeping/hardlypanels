@@ -1183,7 +1183,7 @@ test('openrouter image provider through the app: sends references/aspect to the 
 		assert.equal(failed!.status, 'failed');
 		assert.equal(
 			failed!.error,
-			'OpenRouter account has insufficient credits for image generation (402)'
+			'OpenRouter requires at least $1.00 available credits for image generation (402) — add credits at openrouter.ai/settings/credits'
 		);
 		assert.ok(!failed!.error!.includes('sk-or-test-image-key'));
 		assert.ok(!failed!.error!.includes('data:image'));
