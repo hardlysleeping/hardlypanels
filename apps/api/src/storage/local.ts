@@ -74,4 +74,11 @@ export class LocalStorage {
 		const buf = await fs.readFile(abs);
 		return `data:${mimeForExt(ext)};base64,${buf.toString('base64')}`;
 	}
+
+	/** Best-effort removal of a previously stored file (missing files are ignored). */
+	async removeUrl(fileUrl: string): Promise<void> {
+		const rel = fileUrl.startsWith('/files/') ? fileUrl.slice('/files/'.length) : fileUrl;
+		const abs = this.resolveSafe(rel);
+		await fs.rm(abs, { force: true });
+	}
 }

@@ -75,7 +75,7 @@ export function describeScene(summary: SceneSummary): string {
 
 export function analysisSystemPrompt(): string {
 	return [
-		'You are a comic editor reading a single comic panel.',
+		'You are a comic editor reading a comic panel or page. For a page, follow the panels in reading order and identify the final visible action for continuity. Use whole-page coordinates for all lettering.',
 		'First read what is actually visible in the image. Describe only what is visible or strongly implied, using concrete visual descriptors another artist needs for continuity.',
 		'Identify:',
 		'- the actual scene/setting and time of day',
@@ -186,6 +186,172 @@ export function branchUserPrompt(
 				: `Give three next-panel ideas, each using a DIFFERENT type chosen from ${types}.`
 	);
 	return lines.join('\n');
+}
+
+export class IdeaValidationError extends Error {
+	readonly kind: 'duplicate' | 'incomplete';
+	constructor(kind: 'duplicate' | 'incomplete', message: string) {
+		super(message);
+		this.name = 'IdeaValidationError';
+		this.kind = kind;
+	}
+}
+
+function comparisonText(value: string): string {
+	return value
+		.toLowerCase()
+		.normalize('NFKD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.replace(/[^\p{L}\p{N}]+/gu, ' ')
+		.trim();
+}
+
+export function isDuplicateIdea(
+	candidate: { title?: string; description?: string },
+	existing: Array<{ title?: string; description?: string }>
+): boolean {
+	const title = comparisonText(candidate.title ?? '');
+	const description = comparisonText(candidate.description ?? '');
+	const combined = `${title} ${description}`.trim();
+	return existing.some((item) => {
+		const otherTitle = comparisonText(item.title ?? '');
+		const otherDescription = comparisonText(item.description ?? '');
+		if (title && otherTitle && title === otherTitle) return true;
+		if (description && otherDescription && description === otherDescription) return true;
+		const otherCombined = `${otherTitle} ${otherDescription}`.trim();
+		return !!combined && combined === otherCombined;
+	});
+}
+
+export function rerollSystemPrompt(): string {
+	return [
+		'You are a comic story breaker re-rolling ONE branch idea card.',
+		'Keep the same branch type and the same direction (before or after the current panel).',
+		'Invent exactly ONE genuinely fresh, visual, renderable single-panel idea.',
+		'Never repeat or paraphrase the current take or any earlier take or alternate option supplied. Change the outcome, action, reveal or framing — not just a few words.',
+		'Vary shot scale and angle. Respect continuity, motivations and unresolved stakes.',
+		'Return strict JSON: {"idea":{"type":"natural|drama|twist|action|mystery|comedy","title":string,"description":string,"tone":string,"shot":string}}',
+		'Titles max 6 words. Description is 1–2 sentences, visual and concrete. No markdown, no commentary.'
+	].join('\n');
+}
+
+export function rerollUserPrompt(input: {
+	summary: SceneSummary;
+	idea: { branchType: BranchType; title: string; description: string; direction?: GenerationDirection };
+	avoidIdeas?: Array<{ branchType?: string; title?: string; description?: string }>;
+	instruction?: string;
+	history?: string[];
+	bible?: StoryBibleInput;
+}): string {
+	const direction: GenerationDirection = input.idea.direction === 'before' ? 'before' : 'after';
+	const lines = [`Current panel summary:\n${describeScene(input.summary)}`];
+	const bible = bibleBlock(input.bible);
+	if (bible.length > 0) lines.push('', ...bible);
+	const history = (input.history ?? []).map((line) => line.trim()).filter(Boolean);
+	if (history.length > 0) {
+		lines.push('', 'Previous story beats (oldest first):');
+		for (const line of history) lines.push(`- ${line}`);
+	}
+	lines.push(
+		'',
+		`Current card: [${input.idea.branchType}] ${input.idea.title} — ${input.idea.description}`,
+		`Re-roll this ${input.idea.branchType} card with a genuinely different ${direction === 'before' ? 'previous-panel' : 'next-panel'} idea.`
+	);
+	const avoid = (input.avoidIdeas ?? []).filter((idea) => idea.title?.trim() || idea.description?.trim());
+	if (avoid.length > 0) {
+		lines.push('', 'Every take and option already used — never repeat, rewrite or paraphrase any of these:');
+		for (const idea of avoid.slice(-30)) {
+			lines.push(`- [${idea.branchType ?? 'idea'}] ${idea.title?.trim() || 'Untitled'}: ${idea.description?.trim() ?? ''}`);
+		}
+	}
+	if (input.instruction) {
+		lines.push('', `User direction for this panel: ${input.instruction}`);
+	}
+	lines.push('', 'Return exactly one replacement idea of the SAME branch type. Do not return a list.');
+	return lines.join('\n');
+}
+
+export function normalizeRerollIdea(
+	raw: unknown,
+	opts: {
+		expectedType: CoreBranchType;
+		summary: SceneSummary;
+		avoidIdeas?: Array<{ title?: string; description?: string }>;
+	}
+): IdeaDraft {
+	const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+	const nested = obj && obj.idea && typeof obj.idea === 'object' ? (obj.idea as Record<string, unknown>) : null;
+	const fromIdeas = obj && Array.isArray(obj.ideas) ? obj.ideas : null;
+	const listRaw = nested ? [nested] : fromIdeas ?? (Array.isArray(raw) ? raw : obj ? [obj] : []);
+	const avoid = opts.avoidIdeas ?? [];
+	let sawDuplicate = false;
+	for (const item of listRaw) {
+		const it = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+		const typeRaw = asString(it.type ?? it.branchType ?? it.branch_type).toLowerCase();
+		if (typeRaw && typeRaw !== opts.expectedType) continue;
+		const title = asString(it.title ?? it.name).slice(0, 60);
+		const description = asString(it.description ?? it.detail).slice(0, 400);
+		if (!title || !description) continue;
+		if (isDuplicateIdea({ title, description }, avoid)) {
+			sawDuplicate = true;
+			continue;
+		}
+		const meta = BRANCH_META[opts.expectedType];
+		return {
+			branchType: opts.expectedType,
+			title: title.trim(),
+			description: description.trim(),
+			tone: (asString(it.tone) || meta.label.toLowerCase()).slice(0, 40).trim(),
+			shotSuggestion: (asString(it.shot ?? it.shotSuggestion ?? it.shot_suggestion) || opts.summary.camera || 'medium shot')
+				.slice(0, 60)
+				.trim()
+		};
+	}
+	if (sawDuplicate) {
+		throw new IdeaValidationError(
+			'duplicate',
+			'The idea model repeated an earlier take. Tap the die to try again.'
+		);
+	}
+	throw new IdeaValidationError(
+		'incomplete',
+		`The idea model did not return a complete ${BRANCH_META[opts.expectedType].label.toLowerCase()} idea. Tap the die to try again.`
+	);
+}
+
+const REROLL_ANGLES = [
+	'push the reaction closer and let the background fall away',
+	'open on the consequence before revealing who caused it',
+	'shift the blocking to the opposite side of the frame',
+	'turn the quiet detail into the thing everyone notices',
+	'cut to the moment just after the decision lands',
+	'widen the shot and use the space around the figure as pressure',
+	'catch the expression a half-second before the obvious reaction'
+];
+
+export function defaultRerollDraft(
+	summary: SceneSummary,
+	type: CoreBranchType,
+	instruction: string,
+	direction: GenerationDirection,
+	avoidIdeas: Array<{ title?: string; description?: string }> = []
+): IdeaDraft {
+	const base = draftForType(type, summary, instruction, direction);
+	let take = Math.max(2, avoidIdeas.length + 1);
+	for (let step = 0; step < 5000; step += 1, take += 1) {
+		const angle = REROLL_ANGLES[(take - 2) % REROLL_ANGLES.length];
+		const candidate: IdeaDraft = {
+			...base,
+			title: `${base.title} · ${take}`.slice(0, 60),
+			description: `${base.description.replace(/\s*\(variation \d+\)\.?$/i, '').replace(/\.?$/, '.')} Take ${take}: ${angle}.`.slice(0, 400)
+		};
+		if (!isDuplicateIdea(candidate, avoidIdeas)) return candidate;
+	}
+	return {
+		...base,
+		title: `${base.title} · fresh ${take}`.slice(0, 60),
+		description: `${base.description} Take ${take}.`.slice(0, 400)
+	};
 }
 
 const DEFAULT_IDEA_ROTATION: readonly CoreBranchType[] = [
@@ -403,6 +569,7 @@ export function buildRenderPrompt(input: {
 	direction?: GenerationDirection;
 	bible?: StoryBibleInput;
 	format?: StoryFormat;
+	pageCount?: number;
 }): string {
 	const { summary, idea, extraDirection, hasReferenceImage } = input;
 	const direction: GenerationDirection = input.direction === 'before' ? 'before' : 'after';
@@ -413,8 +580,10 @@ export function buildRenderPrompt(input: {
 			? BRANCH_META[branchType as CoreBranchType]
 			: { label: 'Custom', blurb: 'Your custom direction' };
 
-	const opening =
-		direction === 'before'
+	const multi = input.pageCount && input.pageCount > 1;
+	const opening = multi
+		? `Break one story beat into ${input.pageCount} consecutive moments immediately ${direction.toUpperCase()} the attached artwork. Draw just the requested moment.`
+		: direction === 'before'
 			? 'Continue this comic in ONE new single comic panel immediately BEFORE the attached reference panel, leading directly into it.'
 			: 'Continue this comic in ONE new single comic panel immediately AFTER the attached reference panel.';
 	const referenceLine =
@@ -425,7 +594,7 @@ export function buildRenderPrompt(input: {
 	const lines: string[] = [
 		opening,
 		'Draw clean artwork only. No lettering, text, captions, speech balloons, sound effects, borders or gutters. Leave some natural negative space for later lettering.',
-		referenceLine,
+		multi ? 'Match the characters, outfits, setting and art style of the source. Treat the described beat as the arc of the whole sequence.' : referenceLine,
 		'',
 		`Continuity from the ${direction === 'before' ? 'next/current' : 'previous'} panel:\n${describeScene(summary)}`,
 		''
@@ -461,7 +630,7 @@ export function buildRenderPrompt(input: {
 
 	lines.push(
 		'',
-		direction === 'before'
+		multi ? 'Output one borderless image, never the whole page.' : direction === 'before'
 			? 'Output: a single finished comic panel image, same characters and style, showing only this previous beat that leads into the reference panel.'
 			: 'Output: a single finished comic panel image, same characters and style, showing only this next beat.'
 	);

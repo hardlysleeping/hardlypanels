@@ -1,18 +1,23 @@
-import type { BranchIdea, GenerationDirection, SceneSummary } from '@hardlypanels/shared';
+import type { BranchIdea, CoreBranchType, GenerationDirection, SceneSummary } from '@hardlypanels/shared';
 import {
 	analysisSystemPrompt,
 	analysisUserPrompt,
 	branchSystemPrompt,
 	branchUserPrompt,
 	defaultIdeaDrafts,
+	defaultRerollDraft,
 	normalizeIdeas,
+	normalizeRerollIdea,
 	normalizeSceneSummary,
+	rerollSystemPrompt,
+	rerollUserPrompt,
 	type IdeaDraft,
 	type StoryBibleInput
 } from './prompts.js';
 import { parseJsonLoose } from '../utils/json.js';
 import { safeErrorMessage } from '../utils/errors.js';
 import { openrouterApiBase, type AppConfig } from '../env.js';
+import { reportUsage, type UsageReporter } from './usage.js';
 
 export interface SuggestBranchesInput {
 	summary: SceneSummary;
@@ -24,11 +29,22 @@ export interface SuggestBranchesInput {
 	existingIdeas?: Array<Pick<BranchIdea, 'branchType' | 'title' | 'description'>>;
 }
 
+export interface RerollIdeaInput {
+	summary: SceneSummary;
+	idea: Pick<BranchIdea, 'branchType' | 'title' | 'description' | 'tone' | 'shotSuggestion' | 'direction'>;
+	/** Every take and every other option the model must avoid repeating. */
+	avoidIdeas: Array<Pick<BranchIdea, 'branchType' | 'title' | 'description'>>;
+	instruction?: string;
+	history?: string[];
+	bible?: StoryBibleInput;
+}
+
 export interface TextProvider {
 	name: 'openrouter' | 'local' | 'mock';
 	revision(): string;
 	analyze(input: { imageDataUrl: string; note?: string }): Promise<SceneSummary>;
 	suggestBranches(input: SuggestBranchesInput): Promise<IdeaDraft[]>;
+	rerollIdea(input: RerollIdeaInput): Promise<IdeaDraft>;
 }
 
 interface ChatMessage {
@@ -45,7 +61,11 @@ async function chatJson(opts: {
 	maxTokens: number;
 	timeoutMs?: number;
 	responseFormat?: boolean;
-}): Promise<unknown> {
+	/** Ask OpenRouter to include usage accounting (token counts + cost) in the response. */
+	includeUsage?: boolean;
+	/** Disable provider-side reasoning so structured JSON answers are not truncated by a thinking budget. */
+	disableReasoning?: boolean;
+}): Promise<{ data: unknown; inputTokens: number; outputTokens: number; costUsd: number | null }> {
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 60_000);
 	try {
@@ -62,6 +82,8 @@ async function chatJson(opts: {
 			max_tokens: opts.maxTokens
 		};
 		if (opts.responseFormat !== false) body.response_format = { type: 'json_object' };
+		if (opts.includeUsage) body.usage = { include: true };
+		if (opts.disableReasoning) body.reasoning = { enabled: false };
 		const res = await fetch(`${opts.baseUrl}/chat/completions`, {
 			method: 'POST',
 			headers,
@@ -72,13 +94,24 @@ async function chatJson(opts: {
 			const detail = (await res.text().catch(() => '')).slice(0, 200);
 			throw new Error(`Text model request failed (${res.status})${detail ? `: ${detail}` : ''}`);
 		}
-		const json = (await res.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
+		const json = (await res.json()) as {
+			choices?: Array<{ message?: { content?: unknown } }>;
+			usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; cost?: unknown };
+		};
 		const content = json.choices?.[0]?.message?.content;
 		const text = typeof content === 'string' ? content : Array.isArray(content)
 			? content.map((part) => (part && typeof part === 'object' && 'text' in part ? String((part as { text: unknown }).text) : '')).join('')
 			: '';
 		if (!text.trim()) throw new Error('Text model returned an empty response');
-		return parseJsonLoose(text);
+		const inputTokens = Number(json.usage?.prompt_tokens);
+		const outputTokens = Number(json.usage?.completion_tokens);
+		const rawCost = Number(json.usage?.cost);
+		return {
+			data: parseJsonLoose(text),
+			inputTokens: Number.isFinite(inputTokens) && inputTokens > 0 ? inputTokens : 0,
+			outputTokens: Number.isFinite(outputTokens) && outputTokens > 0 ? outputTokens : 0,
+			costUsd: Number.isFinite(rawCost) && rawCost > 0 ? rawCost : null
+		};
 	} catch (err) {
 		if (err instanceof Error && err.name === 'AbortError') throw new Error('Text model request timed out');
 		if (err instanceof TypeError) throw new Error(`Could not reach the model server at ${opts.baseUrl}`);
@@ -88,7 +121,7 @@ async function chatJson(opts: {
 	}
 }
 
-export function createOpenRouterTextProvider(config: AppConfig): TextProvider {
+export function createOpenRouterTextProvider(config: AppConfig, reporter?: UsageReporter): TextProvider {
 	return {
 		name: 'openrouter',
 		revision() {
@@ -96,7 +129,7 @@ export function createOpenRouterTextProvider(config: AppConfig): TextProvider {
 			return `openrouter:${config.textModel}`;
 		},
 		async analyze({ imageDataUrl, note }) {
-			const raw = await chatJson({
+			const { data: raw, ...usage } = await chatJson({
 				baseUrl: openrouterApiBase(config),
 				apiKey: config.openrouterApiKey,
 				model: config.textModel,
@@ -111,13 +144,21 @@ export function createOpenRouterTextProvider(config: AppConfig): TextProvider {
 					}
 				],
 				temperature: 0.2,
-				maxTokens: 1200
+				maxTokens: 1200,
+				includeUsage: true
+			});
+			reportUsage(reporter, {
+				kind: 'text',
+				operation: 'analyze',
+				provider: 'openrouter',
+				model: config.textModel,
+				...usage
 			});
 			return normalizeSceneSummary(raw);
 		},
 		async suggestBranches({ summary, instruction, direction, history, bible, existingIdeas }) {
 			const text = branchUserPrompt(summary, instruction, { direction, history, bible, existingIdeas });
-			const raw = await chatJson({
+			const { data: raw, ...usage } = await chatJson({
 				baseUrl: openrouterApiBase(config),
 				apiKey: config.openrouterApiKey,
 				model: config.ideasModel,
@@ -126,13 +167,51 @@ export function createOpenRouterTextProvider(config: AppConfig): TextProvider {
 					{ role: 'user', content: text }
 				],
 				temperature: 0.8,
-				maxTokens: 900
+				// Reasoning tokens count toward max_tokens; a 900 cap truncated the ideas JSON.
+				// Give the JSON room to finish and turn reasoning off for this structured reply.
+				maxTokens: 1500,
+				includeUsage: true,
+				disableReasoning: true
+			});
+			reportUsage(reporter, {
+				kind: 'text',
+				operation: 'ideas',
+				provider: 'openrouter',
+				model: config.ideasModel,
+				...usage
 			});
 			return normalizeIdeas(raw, instruction, summary, {
 				strict: true,
 				direction,
 				excludeDescriptions: (existingIdeas ?? []).map((idea) => idea.description)
 			});
+		},
+		async rerollIdea({ summary, idea, avoidIdeas, instruction, history, bible }) {
+			const expectedType: CoreBranchType = idea.branchType === 'custom' ? 'natural' : idea.branchType;
+			const { data: raw, ...usage } = await chatJson({
+				baseUrl: openrouterApiBase(config),
+				apiKey: config.openrouterApiKey,
+				model: config.ideasModel,
+				messages: [
+					{ role: 'system', content: rerollSystemPrompt() },
+					{
+						role: 'user',
+						content: rerollUserPrompt({ summary, idea, avoidIdeas, instruction, history, bible })
+					}
+				],
+				temperature: 0.95,
+				maxTokens: 900,
+				includeUsage: true,
+				disableReasoning: true
+			});
+			reportUsage(reporter, {
+				kind: 'text',
+				operation: 'ideas',
+				provider: 'openrouter',
+				model: config.ideasModel,
+				...usage
+			});
+			return normalizeRerollIdea(raw, { expectedType, summary, avoidIdeas });
 		}
 	};
 }
@@ -160,7 +239,7 @@ export function createLocalTextProvider(config: AppConfig): TextProvider {
 	): Promise<unknown> => {
 		const model = config.localTextModel.trim() || (await firstLocalModel(baseUrl, apiKey));
 		try {
-			return await chatJson({
+			const { data } = await chatJson({
 				baseUrl,
 				apiKey: apiKey || undefined,
 				model,
@@ -170,6 +249,7 @@ export function createLocalTextProvider(config: AppConfig): TextProvider {
 				timeoutMs: 180_000,
 				responseFormat: false
 			});
+			return data;
 		} catch (err) {
 			const message = safeErrorMessage(err);
 			if (/Could not reach the model server/.test(message)) {
@@ -208,13 +288,28 @@ export function createLocalTextProvider(config: AppConfig): TextProvider {
 					{ role: 'user', content: text }
 				],
 				0.8,
-				900
+				1500
 			);
 			return normalizeIdeas(raw, instruction, summary, {
 				strict: true,
 				direction,
 				excludeDescriptions: (existingIdeas ?? []).map((idea) => idea.description)
 			});
+		},
+		async rerollIdea({ summary, idea, avoidIdeas, instruction, history, bible }) {
+			const expectedType: CoreBranchType = idea.branchType === 'custom' ? 'natural' : idea.branchType;
+			const raw = await request(
+				[
+					{ role: 'system', content: rerollSystemPrompt() },
+					{
+						role: 'user',
+						content: rerollUserPrompt({ summary, idea, avoidIdeas, instruction, history, bible })
+					}
+				],
+				0.95,
+				900
+			);
+			return normalizeRerollIdea(raw, { expectedType, summary, avoidIdeas });
 		}
 	};
 }
@@ -242,12 +337,16 @@ export function createMockTextProvider(): TextProvider {
 			return defaultIdeaDrafts(summary, instruction, direction, {
 				existingCount: existingIdeas?.length ?? 0
 			});
+		},
+		async rerollIdea({ summary, idea, avoidIdeas, instruction }) {
+			const expectedType: CoreBranchType = idea.branchType === 'custom' ? 'natural' : idea.branchType;
+			return defaultRerollDraft(summary, expectedType, instruction ?? '', idea.direction, avoidIdeas);
 		}
 	};
 }
 
-export function createTextProvider(config: AppConfig): TextProvider {
-	if (config.textProvider === 'openrouter') return createOpenRouterTextProvider(config);
+export function createTextProvider(config: AppConfig, reporter?: UsageReporter): TextProvider {
+	if (config.textProvider === 'openrouter') return createOpenRouterTextProvider(config, reporter);
 	if (config.textProvider === 'local') return createLocalTextProvider(config);
 	return createMockTextProvider();
 }

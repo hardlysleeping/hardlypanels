@@ -110,8 +110,26 @@ try {
 
 	const button = (name) => page.getByRole('button', { name, exact: true });
 
-	// Create: drag a speech balloon, save, reload, and confirm the manual box survives.
+	// Create: shared navigation, canvas preview above the timeline, then lettering persistence.
 	await page.goto(`${baseUrl}/p/${projectId}`);
+	const navLabels = () =>
+		page
+			.locator('header nav[aria-label="Main navigation"] a')
+			.evaluateAll((links) => links.map((link) => link.textContent?.trim()));
+	const expectedNav = ['Stories', 'Create', 'Canvas', 'Reader', 'Spend', 'Settings'];
+	assert.deepEqual(await navLabels(), expectedNav, 'every project page should expose the shared tabs');
+	await page.locator('#story-canvas .branch-canvas [data-node-id]').first().waitFor();
+	await page.locator('.timeline-scroll').waitFor();
+	assert.ok((await page.locator('.timeline-item').count()) >= 2, 'timeline should list decision steps');
+	const layout = await page.evaluate(() => ({
+		canvas: document.getElementById('story-canvas')?.getBoundingClientRect().top ?? -1,
+		timeline: document.querySelector('.timeline-scroll')?.getBoundingClientRect().top ?? -1
+	}));
+	assert.ok(
+		layout.canvas >= 0 && layout.timeline > layout.canvas,
+		`canvas preview should sit above the timeline (${JSON.stringify(layout)})`
+	);
+
 	await button('Lettering & layout').click();
 	await page.getByRole('button', { name: /^\+ speech$/i }).click();
 	await page.locator('dialog textarea').fill('Do not miss the last train!');
@@ -148,9 +166,10 @@ try {
 	await page.locator('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
 	await page.locator('dialog').waitFor({ state: 'hidden' });
 
-	// Canvas: siblings, compare preview without moving canon, and restore pan/zoom.
+	// Canvas: shared navigation, siblings, compare preview without moving canon, and restore pan/zoom.
 	await page.goto(`${baseUrl}/p/${projectId}/canvas`);
 	await page.locator('[data-node-id]').first().waitFor();
+	assert.deepEqual(await navLabels(), expectedNav);
 	assert.equal(await page.locator('[data-node-id]').count(), 3);
 	assert.ok((await page.locator('.edge-layer path').count()) >= 2, 'canvas should draw the branch edges');
 
@@ -175,9 +194,15 @@ try {
 	const restoredAfterReload = parseTransform(await page.locator('.world').getAttribute('style'));
 	assert.deepEqual(restoredAfterReload, parseTransform(zoomedTransform));
 
-	// Reader: export the path and check the PNG dimensions and rendered lettering pixels.
+	// Reader: shared navigation, click-to-turn, path picker, three reading modes, export, and PNG rendering.
 	await page.goto(`${baseUrl}/p/${projectId}/read`);
-	await page.locator('img.overlay').first().waitFor();
+	await page.locator('.reader-page-turn').waitFor();
+	assert.deepEqual(await navLabels(), expectedNav);
+	const readCounter = page.locator('.reader-toolbar span[aria-live="polite"]');
+	assert.match((await readCounter.textContent()) ?? '', /Page\s+1\s+of\s+2/);
+	await page.locator('.reader-page-turn').click();
+	await page.getByText(/Page\s+2\s+of\s+2/).waitFor();
+	await page.locator('img.overlay').first().waitFor({ state: 'visible' });
 	const [download] = await Promise.all([
 		page.waitForEvent('download'),
 		button('Download comic (.png)').click()
@@ -212,10 +237,42 @@ try {
 		`expected the classic white frame in the export (got rgb(${png.frame.slice(0, 3)}))`
 	);
 
+	assert.equal(await page.locator('[data-path-id] input[type="radio"]').count(), 2, 'reader should offer both branch paths');
+	const initialPathId = await page
+		.locator('[data-path-id][data-path-selected="true"]')
+		.getAttribute('data-path-id');
+	const alternatePath = page.locator('[data-path-id][data-path-selected="false"]').first();
+	await alternatePath.locator('input[type="radio"]').check();
+	const selectedPathId = await page
+		.locator('[data-path-id][data-path-selected="true"]')
+		.getAttribute('data-path-id');
+	assert.ok(selectedPathId && selectedPathId !== initialPathId, 'picking the alternate path should change the active path');
+	await button('Vertical strip').click();
+	await page.locator('.strip-stack').waitFor();
+	assert.equal(await page.locator('.strip-panel').count(), 2, 'vertical mode should stack every panel');
+	const stripGap = await page.locator('.strip-panel').evaluateAll((panels) =>
+		panels.slice(1).reduce((maxGap, panel, index) => {
+			const prev = panels[index].getBoundingClientRect();
+			const next = panel.getBoundingClientRect();
+			return Math.max(maxGap, Math.abs(next.top - prev.bottom));
+		}, 0)
+	);
+	assert.ok(stripGap <= 1, `vertical strip panels should be stitched without a gap (got ${stripGap}px)`);
+	await button('Two-page spread').click();
+	await page.locator('.spread-pages').waitFor();
+	assert.equal(await page.locator('.spread-page').count(), 2, 'spread mode should show two pages');
+	await button('Single page').click();
+	await page.locator('.reader-page-wrap').waitFor();
+
 	// Narrow screen: canvas and lettering dialog must not overflow horizontally.
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.goto(`${baseUrl}/p/${projectId}/canvas`);
 	await page.locator('[data-node-id]').first().waitFor();
+	assert.equal(
+		await page.locator('[data-path-id][data-path-selected="true"]').getAttribute('data-path-id'),
+		selectedPathId,
+		'canvas should stay on the path picked in the reader'
+	);
 	assert.ok(
 		(await page.evaluate(() => document.documentElement.scrollWidth)) <= 390,
 		'narrow canvas overflows horizontally'
@@ -242,6 +299,11 @@ try {
 	const selectIdea = page.locator('#ideas .idea-card button', { hasText: 'Select for render' }).first();
 	await selectIdea.waitFor();
 	await selectIdea.click();
+	const count = page.getByRole('slider', { name: /Panels per branch/ });
+	await count.press('ArrowRight');
+	await count.press('ArrowRight');
+	await button('Tall left, two right').click();
+	await page.getByText('1 branch × 3 panels · 3 images to generate').waitFor();
 	await button('Render 1 selected branch').click();
 	await button('Choose as previous').waitFor({ timeout: 20000 });
 	await button('Choose as previous').click();
@@ -264,6 +326,20 @@ try {
 		'the existing canonical chain should remain after the splice'
 	);
 
+	assert.equal((await call(`panels/${insertedId}`)).panel.layoutTemplate, 'tall-left-two');
+	await button('Lettering & layout').click();
+	await page.getByRole('button', { name: /^\+ speech$/i }).click();
+	await page.locator('dialog textarea').fill('The last train leaves at dawn.');
+	const bounds = await page.locator('dialog .handle.chosen').evaluate((el) => ({
+		x: parseFloat(el.style.left), width: parseFloat(el.style.width)
+	}));
+	assert.ok(bounds.x + bounds.width < 48.5, 'lettering must stay inside the left panel');
+	await button('Move to panel 3').click();
+	assert.ok(await chosen.evaluate((el) => parseFloat(el.style.left) > 51 && parseFloat(el.style.top) > 51));
+	await page.locator('dialog').getByRole('button', { name: 'Preview', exact: true }).click();
+	assert.equal(await chosen.isVisible(), false);
+	await button('Save layout').click();
+	await page.locator('dialog').waitFor({ state: 'hidden' });
 	assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join('; ')}`);
 	console.log(
 		`Browser regression passed: siblings=${firstSibling.id},${currentSibling.id} png=${png.width}x${png.height} white=${png.white}`

@@ -38,6 +38,39 @@ export function registerIdeaRoutes(app: Hono, ctx: AppContext): void {
 		return c.json({ idea });
 	});
 
+	// Re-roll one generated idea card with a fresh take that never repeats its earlier takes.
+	app.post('/api/ideas/:id/reroll', async (c) => {
+		let body: Record<string, unknown> = {};
+		try {
+			const parsed = await c.req.json();
+			if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed as Record<string, unknown>;
+		} catch {
+			body = {};
+		}
+		if (body.instruction !== undefined && typeof body.instruction !== 'string') {
+			throw badRequest('instruction must be text');
+		}
+		const idea = await ctx.ideas.reroll(
+			c.req.param('id'),
+			typeof body.instruction === 'string' ? body.instruction : undefined
+		);
+		return c.json({ idea });
+	});
+
+	// Flip a card back or forward through its saved takes without losing any of them.
+	app.post('/api/ideas/:id/version', async (c) => {
+		let body: Record<string, unknown> = {};
+		try {
+			const parsed = await c.req.json();
+			if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed as Record<string, unknown>;
+		} catch {
+			body = {};
+		}
+		if (typeof body.index !== 'number') throw badRequest('index must be a number');
+		const idea = ctx.ideas.setVersion(c.req.param('id'), body.index);
+		return c.json({ idea });
+	});
+
 	// Create a user-authored custom branch from a text prompt, a reference image, or both.
 	// Accepts JSON `{ prompt, title? }` or multipart form data with an optional `reference` file.
 	app.post('/api/panels/:id/ideas/custom', async (c) => {

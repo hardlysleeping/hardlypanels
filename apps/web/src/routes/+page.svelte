@@ -3,12 +3,20 @@
 	import { goto } from '$app/navigation';
 	import type { HealthResponse, ProjectSummary } from '@hardlypanels/shared';
 	import { api, errorMessage, timeAgo } from '#lib';
+	import {
+		fetchHealthCached,
+		fetchProjectsCached,
+		getCachedHealth,
+		getCachedProjects,
+		putCachedHealth,
+		putCachedProjects
+	} from '#lib/cache.js';
 	import BrandMark from '#lib/components/BrandMark.svelte';
 	import Spinner from '#lib/components/Spinner.svelte';
 
-	let health = $state<HealthResponse | null>(null);
-	let projects = $state<ProjectSummary[]>([]);
-	let loading = $state(true);
+	let health = $state<HealthResponse | null>(getCachedHealth());
+	let projects = $state<ProjectSummary[]>(getCachedProjects() ?? []);
+	let loading = $state(getCachedProjects() === null);
 	let loadError = $state('');
 	let title = $state('');
 	let creating = $state(false);
@@ -40,14 +48,19 @@
 	] as const;
 
 	async function load(): Promise<void> {
-		loading = true;
+		if (getCachedProjects() === null) loading = true;
 		loadError = '';
 		try {
-			const [h, list] = await Promise.all([api.health().catch(() => null), api.listProjects()]);
+			const [h, list] = await Promise.all([
+				fetchHealthCached().catch(() => health),
+				fetchProjectsCached()
+			]);
 			health = h;
-			projects = list.projects;
+			putCachedHealth(h);
+			projects = list;
+			putCachedProjects(list);
 		} catch (err) {
-			loadError = errorMessage(err);
+			if (getCachedProjects() === null) loadError = errorMessage(err);
 		} finally {
 			loading = false;
 		}
@@ -79,29 +92,6 @@
 <svelte:head>
 	<title>HardlyPanels — what happens next?</title>
 </svelte:head>
-
-<header class="sticky top-0 z-20 border-b border-line-soft/70 bg-ink/85 backdrop-blur-md">
-	<div class="mx-auto flex max-w-5xl items-center gap-3 px-4 py-3 sm:px-6">
-		<a href="/" class="flex items-center gap-2.5 text-cream transition hover:text-ember" aria-label="HardlyPanels home">
-			<BrandMark size={28} />
-			<span class="display text-[1.45rem] leading-none">HardlyPanels</span>
-		</a>
-		<span class="ml-auto flex items-center gap-1.5 sm:gap-2">
-			<span class="hidden sm:inline-flex">
-				{#if health && statusLabel === 'Demo mode'}
-					<span class="chip" title="No API key yet — analysis and renders use built-in placeholders.">Demo mode</span>
-				{:else if health && statusLabel === 'Partly live'}
-					<span class="chip chip-ember" title="One half is live; the other still uses built-in placeholders.">Partly live</span>
-				{:else if health}
-					<span class="chip chip-ok">Live AI</span>
-				{/if}
-			</span>
-			<a href="/settings" class="btn btn-quiet" title="AI keys and model settings" aria-label="Settings">
-				<span aria-hidden="true">⚙</span><span class="hidden sm:inline">Settings</span>
-			</a>
-		</span>
-	</div>
-</header>
 
 <main id="main" class="mx-auto w-full max-w-5xl px-4 pb-24 pt-8 sm:px-6 sm:pt-12">
 	<section class="fade-in hero">

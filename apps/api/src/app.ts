@@ -12,6 +12,7 @@ import { registerIdeaRoutes } from './routes/ideas.js';
 import { registerRenderRoutes } from './routes/renders.js';
 import { registerFileRoutes } from './routes/files.js';
 import { registerSettingsRoutes } from './routes/settings.js';
+import { registerSpendRoutes } from './routes/spend.js';
 import { providerInfoFor } from './services/settingsService.js';
 
 const APP_VERSION = '0.1.0';
@@ -53,6 +54,7 @@ export function createApp(ctx: AppContext): Hono {
 	registerRenderRoutes(app, ctx);
 	registerFileRoutes(app, ctx);
 	registerSettingsRoutes(app, ctx);
+	registerSpendRoutes(app, ctx);
 
 	// Production static serving of the built SvelteKit app (SPA fallback to index.html).
 	const webRoot = path.resolve(ctx.config.webDir);

@@ -1,16 +1,26 @@
 <script lang="ts">
 	import { onDestroy, tick } from 'svelte';
 	import type { ModelOption, ModelsResponse, SettingsPatch, SettingsResponse, SecretStatus } from '@hardlypanels/shared';
+	import { page } from '$app/state';
 	import { api, errorMessage } from '#lib';
-	import BrandMark from '#lib/components/BrandMark.svelte';
+	import {
+		fetchSettingsCached,
+		getCachedModels,
+		getCachedSettings,
+		putCachedModels,
+		putCachedSettings
+	} from '#lib/cache.js';
 	import ModelPicker from '#lib/components/ModelPicker.svelte';
 	import Spinner from '#lib/components/Spinner.svelte';
 
 	type Source = 'openrouter' | 'local' | 'mock';
+
+	const projectId = $derived(page.url.searchParams.get('project') ?? '');
 	type KeyWhich = 'openrouter' | 'local-text' | 'local-image';
 
-	let settings = $state<SettingsResponse | null>(null);
-	let loaded = $state(false);
+	const initialSettings = getCachedSettings();
+	let settings = $state<SettingsResponse | null>(initialSettings);
+	let loaded = $state(initialSettings !== null);
 	let loadError = $state('');
 
 	let openrouterInput = $state('');
@@ -30,12 +40,18 @@
 	let notice = $state('');
 	let noticeEl: HTMLDivElement | undefined = $state();
 
-	let openrouterCatalog = $state<ModelsResponse | null>(null);
-	let ideasCatalog = $state<ModelsResponse | null>(null);
-	let imageCatalog = $state<ModelsResponse | null>(null);
-	let localTextCatalog = $state<ModelsResponse | null>(null);
-	let localImageCatalog = $state<ModelsResponse | null>(null);
-	let modelsLoading = $state(true);
+	let openrouterCatalog = $state<ModelsResponse | null>(getCachedModels('openrouter'));
+	let ideasCatalog = $state<ModelsResponse | null>(getCachedModels('openrouter-ideas'));
+	let imageCatalog = $state<ModelsResponse | null>(getCachedModels('openrouter-image'));
+	let localTextCatalog = $state<ModelsResponse | null>(getCachedModels('local-text'));
+	let localImageCatalog = $state<ModelsResponse | null>(getCachedModels('local-image'));
+	let modelsLoading = $state(
+		!getCachedModels('openrouter') ||
+			!getCachedModels('openrouter-ideas') ||
+			!getCachedModels('openrouter-image') ||
+			!getCachedModels('local-text') ||
+			!getCachedModels('local-image')
+	);
 
 	let autoTimer: ReturnType<typeof setTimeout> | undefined;
 	let initialized = false;
@@ -121,6 +137,7 @@
 
 	function apply(next: SettingsResponse): void {
 		settings = next;
+		putCachedSettings(next);
 		textModel = next.textModel;
 		ideasModel = next.ideasModel;
 		imageModel = next.imageModel;
@@ -135,20 +152,28 @@
 	}
 
 	async function load(): Promise<void> {
-		loaded = false;
+		const cached = getCachedSettings();
+		if (cached) {
+			settings = cached;
+			apply(cached);
+			loaded = true;
+		} else {
+			loaded = false;
+		}
 		loadError = '';
-		initialized = false;
 		try {
-			apply(await api.getSettings());
+			apply(await fetchSettingsCached());
 		} catch (err) {
-			loadError = errorMessage(err);
+			if (!cached) loadError = errorMessage(err);
 		} finally {
 			loaded = true;
 		}
 	}
 
 	async function loadModels(): Promise<void> {
-		modelsLoading = true;
+		const kinds = ['openrouter', 'openrouter-ideas', 'openrouter-image', 'local-text', 'local-image'] as const;
+		const cached = kinds.map((kind) => getCachedModels(kind));
+		if (cached.some((value) => !value)) modelsLoading = true;
 		try {
 			const [openrouter, ideas, image, localText, localImage] = await Promise.all([
 				api.getModels('openrouter'),
@@ -157,6 +182,11 @@
 				api.getModels('local-text'),
 				api.getModels('local-image')
 			]);
+			putCachedModels('openrouter', openrouter);
+			putCachedModels('openrouter-ideas', ideas);
+			putCachedModels('openrouter-image', image);
+			putCachedModels('local-text', localText);
+			putCachedModels('local-image', localImage);
 			openrouterCatalog = openrouter;
 			ideasCatalog = ideas;
 			imageCatalog = image;
@@ -375,18 +405,8 @@
 	<title>Settings · HardlyPanels</title>
 </svelte:head>
 
-<div class="min-h-dvh">
-	<header class="sticky top-0 z-20 border-b border-line-soft/80 bg-ink/85 backdrop-blur-md">
-		<div class="mx-auto flex max-w-3xl items-center gap-3 px-4 py-3 sm:px-6">
-			<a href="/" class="flex items-center gap-2 text-cream transition hover:text-ember" aria-label="HardlyPanels home">
-				<BrandMark size={26} />
-				<span class="display text-[1.35rem] leading-none">HardlyPanels</span>
-			</a>
-			<span class="ml-auto text-sm font-semibold text-muted">Settings</span>
-		</div>
-	</header>
-
-	<main id="main" class="mx-auto w-full max-w-3xl px-4 pb-safe pt-6 sm:px-6">
+<div>
+	<main id="main" class="mx-auto w-full max-w-5xl px-4 pb-safe pt-6 sm:px-6">
 		{#if !loaded}
 			<div class="flex flex-col gap-5" role="status" aria-label="Loading settings">
 				<div class="card p-5">

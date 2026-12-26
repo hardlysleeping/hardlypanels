@@ -20,6 +20,8 @@ for (const envPath of [path.join(ROOT_DIR, '.env'), path.join(ROOT_DIR, 'apps', 
 
 const config = resolveConfig(process.env);
 const ctx = createContext(config);
+const orphaned = ctx.renders.reconcilePending();
+if (orphaned) console.warn(`[hardlypanels] marked ${orphaned} interrupted render${orphaned === 1 ? '' : 's'} as failed`);
 const app = createApp(ctx);
 
 const server = serve(

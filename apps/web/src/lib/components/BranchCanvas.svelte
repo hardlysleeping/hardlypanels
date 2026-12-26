@@ -16,10 +16,11 @@
 		links: PanelLink[];
 		currentPanelId: string | null;
 		disabled?: boolean;
+		viewKey?: string;
 		onFocus: (panelId: string) => void;
 	}
 
-	let { projectId, pathIds, selectedId, roots, links, currentPanelId, disabled = false, onFocus }: Props = $props();
+	let { projectId, pathIds, selectedId, roots, links, currentPanelId, disabled = false, viewKey, onFocus }: Props = $props();
 
 	type NodeBranch = BranchType | 'upload';
 
@@ -472,8 +473,9 @@
 	}
 
 	// Keep the viewport in session memory, including when switching to list view.
+	const storageKey = $derived('canvas:' + (viewKey ?? projectId));
 	$effect(()=>{
-		const key = 'canvas:'+projectId;
+		const key = storageKey;
 		return ()=>{
 			if (!initialized) return;
 			try { sessionStorage.setItem(key,JSON.stringify({panX,panY,zoom,currentPanelId})); } catch { /* storage disabled */ }
@@ -494,7 +496,7 @@
 			initialized = true;
 			lastCenteredId = current;
 			try {
-				const saved=JSON.parse(sessionStorage.getItem('canvas:'+projectId) ?? 'null');
+				const saved=JSON.parse(sessionStorage.getItem(storageKey) ?? 'null');
 				if (saved && saved.currentPanelId===current && [saved.panX,saved.panY,saved.zoom].every(Number.isFinite)) {
 					panX=saved.panX; panY=saved.panY; zoom=clamp(saved.zoom,MIN_ZOOM,MAX_ZOOM);
 					return;
@@ -1040,7 +1042,8 @@
 		display: block;
 		height: 100%;
 		width: 100%;
-		object-fit: cover;
+		object-fit: contain;
+		object-position: center;
 		user-select: none;
 		pointer-events: none;
 	}

@@ -4,6 +4,7 @@
 	import '../app.css';
 	import { onMount } from 'svelte';
 	import type { LayoutProps } from './$types';
+	import AppHeader from '#lib/components/AppHeader.svelte';
 
 	let { children }: LayoutProps = $props();
 
@@ -27,4 +28,9 @@
 
 <a class="skip-link" href="#main" onclick={skipToContent}>Skip to content</a>
 
-{@render children()}
+<div class="flex min-h-dvh flex-col">
+	<AppHeader />
+	<div class="flex min-h-0 flex-1 flex-col">
+		{@render children()}
+	</div>
+</div>

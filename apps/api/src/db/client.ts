@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS branch_ideas (
 	tone TEXT NOT NULL DEFAULT '',
 	reference_image_url TEXT NULL,
 	direction TEXT NOT NULL DEFAULT 'after',
+	versions_json TEXT NOT NULL DEFAULT '[]',
+	version_index INTEGER NOT NULL DEFAULT 0,
 	created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS renders (
@@ -70,7 +72,20 @@ CREATE TABLE IF NOT EXISTS settings (
 	value TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS spend_events (
+	id TEXT PRIMARY KEY,
+	created_at TEXT NOT NULL,
+	kind TEXT NOT NULL CHECK (kind IN ('text', 'image')),
+	operation TEXT NOT NULL,
+	provider TEXT NOT NULL,
+	model TEXT NOT NULL,
+	input_tokens INTEGER NOT NULL DEFAULT 0,
+	output_tokens INTEGER NOT NULL DEFAULT 0,
+	cost_usd REAL NOT NULL DEFAULT 0,
+	cost_source TEXT NOT NULL DEFAULT 'provider'
+);
 CREATE INDEX IF NOT EXISTS idx_panels_project ON panels(project_id);
+CREATE INDEX IF NOT EXISTS idx_spend_events_created ON spend_events(created_at);
 CREATE INDEX IF NOT EXISTS idx_ideas_panel ON branch_ideas(panel_id);
 CREATE INDEX IF NOT EXISTS idx_renders_panel ON renders(panel_id);
 CREATE INDEX IF NOT EXISTS idx_edges_project ON panel_edges(project_id);
@@ -98,9 +113,25 @@ export function openDb(dataDir: string): Db {
 	ensureColumn(db, 'projects', 'cast_json', "cast_json TEXT NOT NULL DEFAULT '[]'");
 	ensureColumn(db, 'panels', 'summary_source', 'summary_source TEXT NULL');
 	ensureColumn(db, 'branch_ideas', 'direction', "direction TEXT NOT NULL DEFAULT 'after'");
+	ensureColumn(db, 'branch_ideas', 'versions_json', "versions_json TEXT NOT NULL DEFAULT '[]'");
+	ensureColumn(db, 'branch_ideas', 'version_index', 'version_index INTEGER NOT NULL DEFAULT 0');
 	ensureColumn(db, 'panels', 'layout_json', 'layout_json TEXT NULL');
 	ensureColumn(db, 'branch_ideas', 'edited', 'edited INTEGER NOT NULL DEFAULT 0');
+	ensureColumn(db, 'renders', 'layout_template', "layout_template TEXT NOT NULL DEFAULT 'full'");
+	ensureColumn(db, 'renders', 'idea_json', 'idea_json TEXT');
+	ensureColumn(db, 'renders', 'partial_json', 'partial_json TEXT NULL');
+	ensureColumn(db, 'renders', 'resume_from', 'resume_from TEXT NULL');
 	backfillEdges(db);
+	// Earlier image renders already stored their OpenRouter cost, so seed the spend log from them.
+	db.exec(`
+INSERT OR IGNORE INTO spend_events (id, created_at, kind, operation, provider, model, input_tokens, output_tokens, cost_usd, cost_source)
+SELECT 'render:' || r.id, r.created_at, 'image', 'render', 'openrouter',
+	COALESCE(NULLIF((SELECT value FROM settings WHERE key = 'image_model'), ''), 'google/gemini-3.1-flash-lite-image'),
+	0, 0, r.cost_usd, 'provider'
+FROM renders r
+WHERE r.cost_usd > 0 AND r.idea_json IS NULL
+`);
+	db.exec(`UPDATE spend_events SET model = 'google/gemini-3.1-flash-lite-image' WHERE model = 'image model'`);
 	return db;
 }
 

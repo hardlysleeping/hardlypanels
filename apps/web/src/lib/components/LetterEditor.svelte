@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { kinds, styles, type Layout, type Panel, type Letter } from '@hardlypanels/shared';
+	import { findTemplate, kinds, styles, type Layout, type Panel, type Letter } from '@hardlypanels/shared';
 	import { api, errorMessage } from '#lib';
-	import { compose, layoutFor } from '#lib/composition.js';
+	import { cellFor, compose, layoutFor } from '#lib/composition.js';
 	let { panel, saved, live }: { panel: Panel; saved: () => Promise<void>; live: boolean } = $props();
 	let dialog: HTMLDialogElement;
 	let stage: HTMLDivElement;
@@ -12,13 +12,16 @@
 	let pending = $state(false);
 	let message = $state('');
 	let auto = $state(false);
+	let cleanPreview = $state(false);
+	const cells = $derived(findTemplate(panel.layoutTemplate)?.cells ?? []);
 	const active = $derived(draft.letters[index]);
-	const preview = $derived(ratio ? compose(draft, ratio, placement?.avoid, auto) : null);
+	const preview = $derived(ratio ? compose(draft, ratio, placement?.avoid, auto, panel.layoutTemplate) : null);
 
 	function open() {
 		draft = structuredClone($state.snapshot(layoutFor(panel)));
 		placement = panel.sceneSummary?.placement ?? placement;
 		index = 0;
+		cleanPreview = false;
 		auto = !panel.layout;
 		message = '';
 		dialog.showModal();
@@ -34,6 +37,15 @@
 			l.y = Math.min(100, boxes[i].y + boxes[i].h / 2);
 		});
 	}
+	function moveToCell(i: number) {
+		freeze();
+		const cell = cells[i];
+		if (!cell || !active) return;
+		active.x = cell.x + cell.w * 0.5;
+		active.y = cell.y + cell.h * 0.25;
+		active.tx = cell.x + cell.w * 0.65;
+		active.ty = cell.y + cell.h * 0.72;
+	}
 	function add(kind: Letter['kind']) {
 		freeze();
 		index = draft.letters.length;
@@ -45,8 +57,10 @@
 			y: 15 + (index % 4) * 19,
 			tx: 50,
 			ty: 52,
-			size: 4
+			size: cells.length > 1 ? 3 : 4
 		});
+		if (cells.length > 1) moveToCell(index % cells.length);
+		cleanPreview = false;
 	}
 	async function suggest() {
 		message = '';
@@ -115,12 +129,15 @@
 >
 	<header class="flex items-center justify-between gap-2 p-4">
 		<h2 class="section-title">Lettering & layout</h2>
+		<button class="btn btn-sm ml-auto" aria-pressed={cleanPreview} onclick={() => (cleanPreview = !cleanPreview)}>
+			{cleanPreview ? 'Show handles' : 'Preview'}
+		</button>
 		<button class="btn btn-sm" disabled={pending} onclick={() => dialog.close()}>Cancel</button>
 	</header>
 	<div class="editor">
 		<div class="studio">
 			<div
-				class="stage"
+				class={["stage", { clean: cleanPreview }]}
 				bind:this={stage}
 				style:--mobile-width={ratio ? 38 / ratio + 'dvh' : '100%'}
 				style:max-width={ratio ? 65 / ratio + 'vh' : '100%'}
@@ -214,6 +231,19 @@
 						</button>
 					{/each}
 				</div>
+				{#if cells.length > 1}
+					<div class="flex flex-wrap items-center gap-2">
+						<span class="text-sm">Move to panel</span>
+						{#each cells as cell, i (i)}
+							<button
+								class={['btn btn-sm', { 'btn-primary': cellFor(active, cells) === cell }]}
+								aria-label={`Move to panel ${i + 1}`}
+								aria-pressed={cellFor(active, cells) === cell}
+								onclick={() => moveToCell(i)}
+							>{i + 1}</button>
+						{/each}
+					</div>
+				{/if}
 				<label>
 					Text<textarea class="field mt-1" rows="3" maxlength="180" bind:value={active.text}></textarea>
 				</label>
@@ -257,7 +287,7 @@
 			<button
 				class="btn btn-primary"
 				disabled={draft.letters.some((l) => !l.text.trim()) ||
-					preview?.warnings.some((w) => w.includes('too tall'))}
+					preview?.overflow}
 				onclick={save}
 			>
 				{pending ? 'Working…' : 'Save layout'}
@@ -307,6 +337,7 @@
 		cursor: move;
 		border-radius: 0.5rem;
 	}
+	.clean .handle { display: none; }
 	.chosen {
 		outline: 2px dashed var(--color-ember);
 		outline-offset: 2px;

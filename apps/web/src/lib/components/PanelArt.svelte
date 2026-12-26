@@ -10,7 +10,7 @@
 	let ratio = $state(0);
 	const layout = $derived(layoutFor(panel));
 	const overlay = $derived(
-		ratio ? compose(layout, ratio, panel.sceneSummary?.placement?.avoid, !panel.layout).url : ''
+		ratio ? compose(layout, ratio, panel.sceneSummary?.placement?.avoid, !panel.layout, panel.layoutTemplate).url : ''
 	);
 	const transcript = $derived(
 		layout.letters.map((l) => [l.speaker, l.text].filter(Boolean).join(' — ')).join('. ')

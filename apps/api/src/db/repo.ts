@@ -1,6 +1,8 @@
 import {
 	BRANCH_TYPES,
+	findTemplate,
 	type BranchIdea,
+	type BranchIdeaVersion,
 	type BranchType,
 	type CoreBranchType,
 	type GenerationDirection,
@@ -10,7 +12,12 @@ import {
 	type ProjectPatch,
 	type ProjectSummary,
 	type Render,
-	type SceneSummary
+	type SceneSummary,
+	type SpendCostSource,
+	type SpendEvent,
+	type SpendKind,
+	type SpendModelRow,
+	type SpendOperation
 } from '@hardlypanels/shared';
 import type { Db } from './client.js';
 import { newId, nowIso } from '../utils/id.js';
@@ -75,6 +82,7 @@ export function mapPanel(row: Row): Panel {
 		parentRenderId: strOrNull(row.parent_render_id),
 		imageUrl: str(row.image_url),
 		sourceType: row.source_type === 'generated' ? 'generated' : 'upload',
+		layoutTemplate: str(row.layout_template) || 'full',
 		layout: row.layout_json ? JSON.parse(str(row.layout_json)) : null,
 		sceneSummary: parseSummary(row.scene_summary),
 		userNote: strOrNull(row.user_note),
@@ -83,18 +91,61 @@ export function mapPanel(row: Row): Panel {
 	};
 }
 
+function parseVersions(raw: unknown, fallback: BranchIdeaVersion): BranchIdeaVersion[] {
+	if (typeof raw !== 'string' || !raw) return [fallback];
+	try {
+		const parsed = JSON.parse(raw) as unknown;
+		if (!Array.isArray(parsed)) return [fallback];
+		const versions = parsed
+			.map((item) => {
+				if (!item || typeof item !== 'object') return null;
+				const value = item as Record<string, unknown>;
+				const title = str(value.title);
+				const description = str(value.description);
+				if (!title || !description) return null;
+				return {
+					title,
+					description,
+					tone: str(value.tone),
+					shotSuggestion: str(value.shotSuggestion),
+					createdAt: str(value.createdAt) || fallback.createdAt
+				};
+			})
+			.filter((item): item is BranchIdeaVersion => item !== null);
+		return versions.length > 0 ? versions : [fallback];
+	} catch {
+		return [fallback];
+	}
+}
+
 export function mapIdea(row: Row): BranchIdea {
+	const createdAt = str(row.created_at);
+	const active: BranchIdeaVersion = {
+		title: str(row.title),
+		description: str(row.description),
+		tone: str(row.tone),
+		shotSuggestion: str(row.shot_suggestion),
+		createdAt
+	};
+	const versions = parseVersions(row.versions_json, active);
+	const rawIndex = Number(row.version_index);
+	const versionIndex = Number.isInteger(rawIndex) ? Math.min(Math.max(rawIndex, 0), versions.length - 1) : versions.length - 1;
+	const normalizedVersions = versions.map((version, index) =>
+		index === versionIndex ? { ...version, ...active, createdAt: version.createdAt } : version
+	);
 	return {
 		id: str(row.id),
 		panelId: str(row.panel_id),
 		branchType: str(row.branch_type) as BranchType,
-		title: str(row.title),
-		description: str(row.description),
-		shotSuggestion: str(row.shot_suggestion),
-		tone: str(row.tone),
+		title: active.title,
+		description: active.description,
+		shotSuggestion: active.shotSuggestion,
+		tone: active.tone,
 		referenceImageUrl: strOrNull(row.reference_image_url),
 		direction: row.direction === 'before' ? 'before' : 'after',
-		createdAt: str(row.created_at)
+		createdAt,
+		versions: normalizedVersions,
+		versionIndex
 	};
 }
 
@@ -105,13 +156,15 @@ function mapRender(row: Row): Render {
 		panelId: str(row.panel_id),
 		branchIdeaId: str(row.branch_idea_id),
 		promptUsed: str(row.prompt_used),
+		layoutTemplate: str(row.layout_template),
+		panelCount: findTemplate(str(row.layout_template))?.count ?? 1,
 		imageUrl: strOrNull(row.image_url),
 		status: (row.status === 'done' || row.status === 'failed' ? row.status : 'pending') as Render['status'],
 		error: strOrNull(row.error),
 		costUsd: typeof row.cost_usd === 'number' ? row.cost_usd : 0,
 		selectedPanelId: strOrNull(row.selected_panel_id),
 		createdAt: str(row.created_at),
-		idea: ideaId
+		idea: row.idea_json ? JSON.parse(str(row.idea_json)) : ideaId
 			? {
 					id: ideaId,
 					branchType: str(row.i_branch_type) as BranchType,
@@ -136,6 +189,28 @@ function mapEdge(row: Row): PanelEdge {
 		canonical: Number(row.canonical) === 1,
 		branchType: branchRaw as BranchType | null,
 		createdAt: str(row.created_at)
+	};
+}
+
+function mapSpendEvent(row: Row): SpendEvent {
+	const kind = row.kind === 'image' ? 'image' : 'text';
+	const operation = row.operation === 'analyze' || row.operation === 'ideas' || row.operation === 'render'
+		? (row.operation as SpendOperation)
+		: 'analyze';
+	const source = row.cost_source === 'provider' || row.cost_source === 'estimated' || row.cost_source === 'free'
+		? (row.cost_source as SpendCostSource)
+		: 'unknown';
+	return {
+		id: str(row.id),
+		createdAt: str(row.created_at),
+		kind,
+		operation,
+		provider: str(row.provider),
+		model: str(row.model),
+		inputTokens: typeof row.input_tokens === 'number' ? row.input_tokens : Number(row.input_tokens) || 0,
+		outputTokens: typeof row.output_tokens === 'number' ? row.output_tokens : Number(row.output_tokens) || 0,
+		costUsd: typeof row.cost_usd === 'number' ? row.cost_usd : Number(row.cost_usd) || 0,
+		costSource: source
 	};
 }
 
@@ -259,13 +334,13 @@ export class Repo {
 	}
 
 	getPanel(id: string): Panel | null {
-		const row = this.db.prepare('SELECT * FROM panels WHERE id = ?').get(id) as Row | undefined;
+		const row = this.db.prepare('SELECT p.*, r.layout_template FROM panels p LEFT JOIN renders r ON p.parent_render_id = r.id WHERE p.id = ?').get(id) as Row | undefined;
 		return row ? mapPanel(row) : null;
 	}
 
 	listPanelsByProject(projectId: string): Panel[] {
 		const rows = this.db
-			.prepare('SELECT * FROM panels WHERE project_id = ? ORDER BY created_at ASC, rowid ASC')
+			.prepare('SELECT p.*, r.layout_template FROM panels p LEFT JOIN renders r ON p.parent_render_id = r.id WHERE p.project_id = ? ORDER BY p.created_at ASC, p.rowid ASC')
 			.all(projectId) as Row[];
 		return rows.map(mapPanel);
 	}
@@ -361,11 +436,20 @@ export class Repo {
 
 	insertIdeas(ideas: BranchIdea[]): void {
 		const stmt = this.db.prepare(
-			`INSERT INTO branch_ideas (id, panel_id, branch_type, title, description, shot_suggestion, tone, reference_image_url, direction, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			`INSERT INTO branch_ideas (id, panel_id, branch_type, title, description, shot_suggestion, tone, reference_image_url, direction, versions_json, version_index, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		);
 		this.transaction(() => {
 			for (const idea of ideas) {
+				const version: BranchIdeaVersion = {
+					title: idea.title,
+					description: idea.description,
+					tone: idea.tone,
+					shotSuggestion: idea.shotSuggestion,
+					createdAt: idea.createdAt
+				};
+				const versions = idea.versions?.length ? idea.versions : [version];
+				const versionIndex = Math.min(Math.max(idea.versionIndex ?? 0, 0), versions.length - 1);
 				stmt.run(
 					idea.id,
 					idea.panelId,
@@ -376,6 +460,8 @@ export class Repo {
 					idea.tone,
 					idea.referenceImageUrl ?? null,
 					idea.direction === 'before' ? 'before' : 'after',
+					JSON.stringify(versions),
+					versionIndex,
 					idea.createdAt
 				);
 			}
@@ -429,24 +515,105 @@ export class Repo {
 			tone: patch.tone ?? current.tone,
 			shotSuggestion: patch.shotSuggestion ?? current.shotSuggestion
 		};
+		const versions = current.versions.map((version, index) =>
+			index === current.versionIndex ? { ...version, ...next } : version
+		);
 		this.db
-			.prepare('UPDATE branch_ideas SET edited = 1, title = ?, description = ?, tone = ?, shot_suggestion = ? WHERE id = ?')
-			.run(next.title, next.description, next.tone, next.shotSuggestion, id);
-		return { ...current, ...next };
+			.prepare(
+				'UPDATE branch_ideas SET edited = 1, title = ?, description = ?, tone = ?, shot_suggestion = ?, versions_json = ? WHERE id = ?'
+			)
+			.run(next.title, next.description, next.tone, next.shotSuggestion, JSON.stringify(versions), id);
+		const updated = this.getIdea(id);
+		if (!updated) return null;
+		return updated;
+	}
+
+	/** Add a freshly generated take to this card and make it the active version. */
+	appendIdeaVersion(
+		id: string,
+		draft: Pick<BranchIdea, 'title' | 'description' | 'tone' | 'shotSuggestion'>,
+		createdAt: string
+	): BranchIdea | null {
+		const current = this.getIdea(id);
+		if (!current) return null;
+		const versions = [
+			...current.versions,
+			{
+				title: draft.title,
+				description: draft.description,
+				tone: draft.tone,
+				shotSuggestion: draft.shotSuggestion,
+				createdAt
+			}
+		];
+		const versionIndex = versions.length - 1;
+		this.db
+			.prepare(
+				'UPDATE branch_ideas SET title = ?, description = ?, tone = ?, shot_suggestion = ?, versions_json = ?, version_index = ? WHERE id = ?'
+			)
+			.run(
+				draft.title,
+				draft.description,
+				draft.tone,
+				draft.shotSuggestion,
+				JSON.stringify(versions),
+				versionIndex,
+				id
+			);
+		return this.getIdea(id);
+	}
+
+	setIdeaVersion(id: string, index: number): BranchIdea | null {
+		const current = this.getIdea(id);
+		if (!current) return null;
+		const versions = current.versions;
+		if (!Number.isInteger(index) || index < 0 || index >= versions.length) return null;
+		const version = versions[index];
+		this.db
+			.prepare(
+				'UPDATE branch_ideas SET title = ?, description = ?, tone = ?, shot_suggestion = ?, version_index = ? WHERE id = ?'
+			)
+			.run(version.title, version.description, version.tone, version.shotSuggestion, index, id);
+		return this.getIdea(id);
 	}
 
 	// ---- renders --------------------------------------------------------
 
-	insertRender(render: { id: string; panelId: string; branchIdeaId: string; promptUsed: string; createdAt: string }): Render {
+	insertRender(
+		render: Pick<Render, 'id' | 'panelId' | 'branchIdeaId' | 'promptUsed' | 'createdAt' | 'layoutTemplate' | 'idea'>,
+		resumeFrom: string | null = null
+	): Render {
 		this.db
 			.prepare(
-				`INSERT INTO renders (id, panel_id, branch_idea_id, prompt_used, status, cost_usd, created_at)
-				VALUES (?, ?, ?, ?, 'pending', 0, ?)`
+				`INSERT INTO renders (id, panel_id, branch_idea_id, prompt_used, status, cost_usd, created_at, layout_template, idea_json, resume_from)
+				VALUES (?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?)`
 			)
-			.run(render.id, render.panelId, render.branchIdeaId, render.promptUsed, render.createdAt);
+			.run(render.id, render.panelId, render.branchIdeaId, render.promptUsed, render.createdAt,
+				render.layoutTemplate, JSON.stringify(render.idea), resumeFrom);
 		const fresh = this.getRender(render.id);
 		if (!fresh) throw new Error('Render insert failed');
 		return fresh;
+	}
+
+	getRenderResumeFrom(id: string): string | null {
+		const row = this.db.prepare('SELECT resume_from FROM renders WHERE id = ?').get(id) as Row | undefined;
+		return row ? strOrNull(row.resume_from) : null;
+	}
+
+	/** Partial tile file URLs (cell-indexed) saved before a render finished or failed. */
+	getRenderPartial(id: string): Array<string | null> {
+		const row = this.db.prepare('SELECT partial_json FROM renders WHERE id = ?').get(id) as Row | undefined;
+		if (!row || !row.partial_json) return [];
+		try {
+			const parsed = JSON.parse(str(row.partial_json));
+			return Array.isArray(parsed) ? parsed.map((v) => (typeof v === 'string' ? v : null)) : [];
+		} catch {
+			return [];
+		}
+	}
+
+	setRenderPartial(id: string, urls: Array<string | null>): void {
+		this.db.prepare('UPDATE renders SET partial_json = ? WHERE id = ?').run(JSON.stringify(urls), id);
 	}
 
 	getRender(id: string): Render | null {
@@ -464,15 +631,97 @@ export class Repo {
 	}
 
 	markRenderDone(id: string, imageUrl: string, costUsd: number): void {
-		this.db.prepare("UPDATE renders SET status = 'done', image_url = ?, cost_usd = ?, error = NULL WHERE id = ?").run(imageUrl, costUsd, id);
+		this.db.prepare("UPDATE renders SET status = 'done', image_url = ?, cost_usd = ?, error = NULL, partial_json = NULL WHERE id = ?").run(imageUrl, costUsd, id);
 	}
 
-	markRenderFailed(id: string, error: string): void {
-		this.db.prepare("UPDATE renders SET status = 'failed', error = ? WHERE id = ?").run(error, id);
+	markRenderFailed(id: string, error: string, costUsd = 0): void {
+		this.db.prepare("UPDATE renders SET status = 'failed', error = ?, cost_usd = ? WHERE id = ?").run(error, costUsd, id);
+	}
+
+	/** Fail renders left pending by a previous process so the UI stops polling them. */
+	failPendingRenders(error: string): number {
+		const result = this.db.prepare("UPDATE renders SET status = 'failed', error = ? WHERE status = 'pending'").run(error);
+		return Number(result.changes);
 	}
 
 	setRenderSelectedPanel(renderId: string, panelId: string): void {
 		this.db.prepare('UPDATE renders SET selected_panel_id = ? WHERE id = ?').run(panelId, renderId);
+	}
+
+	// ---- spend ----------------------------------------------------------
+
+	insertSpendEvent(event: {
+		id: string;
+		createdAt: string;
+		kind: SpendKind;
+		operation: SpendOperation;
+		provider: string;
+		model: string;
+		inputTokens: number;
+		outputTokens: number;
+		costUsd: number;
+		costSource: SpendCostSource;
+	}): void {
+		this.db
+			.prepare(
+				`INSERT OR IGNORE INTO spend_events (id, created_at, kind, operation, provider, model, input_tokens, output_tokens, cost_usd, cost_source)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			)
+			.run(
+				event.id,
+				event.createdAt,
+				event.kind,
+				event.operation,
+				event.provider,
+				event.model,
+				event.inputTokens,
+				event.outputTokens,
+				event.costUsd,
+				event.costSource
+			);
+	}
+
+	listSpendEventsSince(sinceIso: string): SpendEvent[] {
+		const rows = this.db
+			.prepare('SELECT * FROM spend_events WHERE created_at >= ? ORDER BY created_at ASC, rowid ASC')
+			.all(sinceIso) as Row[];
+		return rows.map(mapSpendEvent);
+	}
+
+	listRecentSpendEvents(limit = 20): SpendEvent[] {
+		const rows = this.db
+			.prepare('SELECT * FROM spend_events ORDER BY created_at DESC, rowid DESC LIMIT ?')
+			.all(limit) as Row[];
+		return rows.map(mapSpendEvent);
+	}
+
+	sumSpendSince(sinceIso: string): number {
+		const row = this.db
+			.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS total FROM spend_events WHERE created_at >= ?')
+			.get(sinceIso) as Row | undefined;
+		return row ? Number(row.total) || 0 : 0;
+	}
+
+	sumSpendAll(): number {
+		const row = this.db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS total FROM spend_events').get() as Row | undefined;
+		return row ? Number(row.total) || 0 : 0;
+	}
+
+	listSpendByModel(): SpendModelRow[] {
+		const rows = this.db
+			.prepare(
+				`SELECT model, kind, COUNT(*) AS calls, COALESCE(SUM(cost_usd), 0) AS total
+				FROM spend_events
+				GROUP BY model, kind
+				ORDER BY total DESC, calls DESC`
+			)
+			.all() as Row[];
+		return rows.map((row) => ({
+			model: str(row.model),
+			kind: row.kind === 'image' ? 'image' : 'text',
+			calls: typeof row.calls === 'number' ? row.calls : Number(row.calls) || 0,
+			costUsd: typeof row.total === 'number' ? row.total : Number(row.total) || 0
+		}));
 	}
 
 	// ---- settings -------------------------------------------------------

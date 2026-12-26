@@ -86,7 +86,7 @@ export async function reviewPanelLettering(
 				layout,
 				ratio,
 				panel.sceneSummary?.placement?.avoid,
-				!panel.layout
+				!panel.layout, panel.layoutTemplate
 			);
 			if (warnings.length > 0) issues.push({ panelId: panel.id, index: i, warnings });
 		} catch {
@@ -176,7 +176,7 @@ export async function stitchPanelsToPng(panels: Panel[], opts?: StitchOptions): 
 			ctx.drawImage(images[i], 0, y, targetWidth, heights[i]);
 			const panel = panels[i];
 			const ratio = images[i].naturalHeight / images[i].naturalWidth;
-			const overlay = compose(layoutFor(panel),ratio,panel.sceneSummary?.placement?.avoid,!panel.layout);
+			const overlay = compose(layoutFor(panel),ratio,panel.sceneSummary?.placement?.avoid,!panel.layout, panel.layoutTemplate);
 			if (overlay.url) ctx.drawImage(await loadImage(overlay.url,i,total),0,y,targetWidth,heights[i]);
 		} catch {
 			throw new Error(`Panel ${i + 1} of ${total} could not be drawn onto the strip.`);

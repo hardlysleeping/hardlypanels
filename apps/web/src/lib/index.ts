@@ -4,7 +4,17 @@ export { api, ApiRequestError } from './api.js';
 export { flattenTree } from './tree.js';
 export { branchLabel, buildStorySteps, previewItemsFromSteps } from './story.js';
 export type { StepBranch, StoryStep, PreviewItem } from './story.js';
+export { enumerateStoryPaths, resolveStoryPath, storyPathId } from './paths.js';
+export type { StoryPath } from './paths.js';
 export type { FlatTreeRow } from './tree.js';
+
+export function formatUsd(value: number): string {
+	const n = Number.isFinite(value) && value > 0 ? value : 0;
+	if (n === 0) return '$0.00';
+	if (n < 0.01) return `$${n.toFixed(4)}`;
+	if (n < 1) return `$${n.toFixed(3)}`;
+	return `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
 
 export function errorMessage(err: unknown): string {
 	if (err instanceof Error && err.message) return err.message;

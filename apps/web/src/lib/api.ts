@@ -17,6 +17,8 @@ import type {
 	ModelProvider,
 	SettingsPatch,
 	SettingsResponse,
+	SpendReport,
+	SpendSummary,
 	UploadPanelResponse
 } from '@hardlypanels/shared';
 
@@ -148,16 +150,32 @@ export const api = {
 	getModels(provider: ModelProvider): Promise<ModelsResponse> {
 		return request(`/api/models?provider=${encodeURIComponent(provider)}`);
 	},
+	spendSummary(): Promise<SpendSummary> {
+		return request('/api/spend/summary');
+	},
+	spendReport(): Promise<SpendReport> {
+		return request('/api/spend');
+	},
 	updateIdea(
 		ideaId: string,
 		patch: Partial<Pick<BranchIdea, 'title' | 'description' | 'tone' | 'shotSuggestion'>>
 	): Promise<{ idea: BranchIdea }> {
 		return request(`/api/ideas/${encodeURIComponent(ideaId)}`, jsonInit('PATCH', patch));
 	},
-	renderIdeas(panelId: string, ideaIds: string[], prompt?: string): Promise<RenderRequestResponse> {
+	rerollIdea(ideaId: string, instruction?: string): Promise<{ idea: BranchIdea }> {
+		const clean = instruction?.trim();
+		return request(
+			`/api/ideas/${encodeURIComponent(ideaId)}/reroll`,
+			jsonInit('POST', clean ? { instruction: clean } : {})
+		);
+	},
+	setIdeaVersion(ideaId: string, index: number): Promise<{ idea: BranchIdea }> {
+		return request(`/api/ideas/${encodeURIComponent(ideaId)}/version`, jsonInit('POST', { index }));
+	},
+	renderIdeas(panelId: string, ideaIds: string[], options: { panelCount?: number; layoutTemplate?: string; prompt?: string } = {}): Promise<RenderRequestResponse> {
 		return request(
 			`/api/panels/${encodeURIComponent(panelId)}/render`,
-			jsonInit('POST', prompt !== undefined ? { ideaIds, prompt } : { ideaIds })
+			jsonInit('POST', { ideaIds, ...options })
 		);
 	},
 	selectRender(renderId: string): Promise<SelectRenderResponse> {

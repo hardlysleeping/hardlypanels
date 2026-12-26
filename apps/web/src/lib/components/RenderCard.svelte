@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { branchMeta, type GenerationDirection, type Render } from '@hardlypanels/shared';
+	import { findTemplate, branchMeta, type GenerationDirection, type Render } from '@hardlypanels/shared';
 	import { errorMessage } from '#lib';
 	import { directionLabel } from '#lib/story.js';
 	import ProgressStrip from './ProgressStrip.svelte';
@@ -29,13 +29,6 @@
 	let actionError = $state('');
 	let acting = $state('');
 	let promptInputEl = $state<HTMLTextAreaElement | undefined>(undefined);
-
-	$effect(() => {
-		// Reset local editing state when the render itself changes (e.g. new rerender row).
-		void render.id;
-		editingPrompt = false;
-		actionError = '';
-	});
 
 	async function openPromptEdit(): Promise<void> {
 		draft = render.promptUsed || idea?.description || '';
@@ -82,7 +75,7 @@
 		>
 			<span class="grid h-12 w-12 place-items-center rounded-full bg-ink/70 text-ember"><Spinner size={22} /></span>
 			<span class="text-sm font-semibold text-cream">Rendering {sideLabel} panel…</span>
-			<span class="text-xs text-faint">Usually 10–30 seconds</span>
+			<span class="text-xs text-faint">{render.panelCount > 1 ? `Generating ${render.panelCount} images in sequence` : 'Usually 10–30 seconds'}</span>
 			<div class="w-full max-w-[11rem]">
 				<ProgressStrip label={`Rendering ${sideLabel} panel`} thin />
 			</div>
@@ -104,7 +97,7 @@
 				<img
 					src={render.imageUrl}
 					alt={`${meta.label} branch render${idea?.title ? `: ${idea.title}` : ''}`}
-					class="aspect-square w-full object-cover transition duration-200 group-hover:opacity-95"
+					class="aspect-square w-full bg-ink object-contain transition duration-200 group-hover:opacity-95"
 					loading="lazy"
 				/>
 				<span
@@ -124,6 +117,9 @@
 			{#if idea?.title}<h3 class="min-w-0 flex-1 truncate text-[1.02rem] font-semibold text-cream">{idea.title}</h3>{/if}
 			<span class="chip shrink-0">{directionLabel(direction)}</span>
 		</div>
+		{#if render.panelCount > 1}
+			<p class="text-xs font-semibold text-ember">{render.panelCount} panels · {findTemplate(render.layoutTemplate)?.label}</p>
+		{/if}
 		{#if idea?.description}
 			<p class="line-clamp-2 text-[0.88rem] leading-relaxed text-muted">{idea.description}</p>
 		{/if}
@@ -200,7 +196,7 @@
 							disabled={busy || acting !== ''}
 							onclick={() => run('rerender')}
 						>
-							{acting === 'rerender' ? 'Rendering…' : 'Rerender'}
+							{acting === 'rerender' ? 'Rendering…' : render.panelCount > 1 ? `Rerender ${render.panelCount} images` : 'Rerender'}
 						</button>
 						<button
 							type="button"

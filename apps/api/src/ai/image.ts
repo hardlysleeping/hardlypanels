@@ -1,9 +1,12 @@
 import { branchMeta, type BranchType, type GenerationDirection, type StoryFormat } from '@hardlypanels/shared';
 import { safeErrorMessage } from '../utils/errors.js';
 import { openrouterApiBase, type AppConfig } from '../env.js';
+import { reportUsage, type UsageReporter } from './usage.js';
 
 export interface ImageEditInput {
 	sourceDataUrl: string;
+	aspectRatio?: string;
+	cell?: { width: number; height: number; number: number; count: number };
 	prompt: string;
 	/** Optional second image used as the basis for a custom branch. */
 	referenceDataUrl?: string;
@@ -84,6 +87,21 @@ export function renderMockPanelSvg(input: ImageEditInput): string {
 	const title = (input.meta?.title || (direction === 'before' ? 'Previous panel' : 'Next panel')).slice(0, 46);
 	const description = (input.meta?.description || input.prompt).slice(0, 260);
 	const reference = input.referenceDataUrl ?? '';
+
+	// Draw the demo at the actual crop size so even narrow strips retain their number.
+	if (input.cell) {
+		const { width, height, number, count } = input.cell;
+		const unit = Math.min(width, height) / 100;
+		const zoom = 1 + (number - 1) * 0.15;
+		return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${width}" height="${height}">
+			<rect width="100%" height="100%" fill="#191527"/>
+			<image xlink:href="${escapeXml(reference || input.sourceDataUrl)}" width="${width * zoom}" height="${height * zoom}" x="${width * (1 - zoom) / 2}" y="${height * (1 - zoom) / 2}" preserveAspectRatio="xMidYMid slice"/>
+			<g transform="scale(${unit})">
+				<rect x="3" y="3" width="39" height="10" rx="2" fill="#100e19"/>
+				<text x="6" y="10" font-family="sans-serif" font-size="5.5" font-weight="bold" fill="${accent}">DEMO · ${number}/${count}</text>
+			</g>
+		</svg>`;
+	}
 
 	const tall = format === 'webtoon';
 	const width = tall ? 720 : 1024;
@@ -204,7 +222,7 @@ function openRouterImageFailure(status: number, rawDetail: string, apiKey: strin
 	return new Error(`OpenRouter image request failed (${status})${detail ? `: ${detail}` : ''}`);
 }
 
-export function createOpenRouterImageProvider(config: AppConfig): ImageProvider {
+export function createOpenRouterImageProvider(config: AppConfig, reporter?: UsageReporter): ImageProvider {
 	const baseUrl = config.openrouterBaseUrl.replace(/\/+$/, '');
 	const endpoint = `${openrouterApiBase(config)}/images`;
 	const apiKey = config.openrouterApiKey;
@@ -234,7 +252,7 @@ export function createOpenRouterImageProvider(config: AppConfig): ImageProvider 
 						model,
 						prompt: input.prompt,
 						input_references: inputReferences,
-						aspect_ratio: format === 'webtoon' ? '9:16' : '1:1',
+						aspect_ratio: input.aspectRatio ?? (format === 'webtoon' ? '9:16' : '1:1'),
 						n: 1,
 						response_format: 'b64_json'
 					}),
@@ -257,11 +275,44 @@ export function createOpenRouterImageProvider(config: AppConfig): ImageProvider 
 
 			const payload = (await res.json().catch(() => null)) as {
 				data?: Array<{ b64_json?: unknown; url?: unknown; media_type?: unknown }>;
-				usage?: { cost?: unknown };
+				usage?: {
+					cost?: unknown;
+					prompt_tokens?: unknown;
+					completion_tokens?: unknown;
+					input_tokens?: unknown;
+					output_tokens?: unknown;
+					total_tokens?: unknown;
+				};
 			} | null;
 			const costValue = Number(payload?.usage?.cost);
 			const costUsd = Number.isFinite(costValue) && costValue > 0 ? costValue : 0;
+			const usageCount = (...values: unknown[]): number => {
+				for (const value of values) {
+					const n = Number(value);
+					if (Number.isFinite(n) && n > 0) return Math.floor(n);
+				}
+				return 0;
+			};
+			const inputTokens = usageCount(payload?.usage?.prompt_tokens, payload?.usage?.input_tokens);
+			const outputTokens = usageCount(payload?.usage?.completion_tokens, payload?.usage?.output_tokens);
+			const recordSpend = (): void =>
+				reportUsage(reporter, {
+					kind: 'image',
+					operation: 'render',
+					provider: 'openrouter',
+					model,
+					inputTokens,
+					outputTokens,
+					costUsd
+				});
 			const first = payload?.data?.[0];
+			// The provider bills a completed generation once its output is stored, even if
+			// the download below fails. Record the spend from the response before any
+			// buffer decoding or URL download can throw.
+			const hasImage =
+				(typeof first?.b64_json === 'string' && first.b64_json.trim().length > 0) ||
+				(typeof first?.url === 'string' && first.url.trim().length > 0);
+			if (hasImage) recordSpend();
 
 			if (typeof first?.b64_json === 'string' && first.b64_json.trim()) {
 				const b64 = first.b64_json.trim().replace(/^data:[^,]*,/, '');
@@ -403,8 +454,8 @@ export function createLocalImageProvider(config: AppConfig): ImageProvider {
 	};
 }
 
-export function createImageProvider(config: AppConfig): ImageProvider {
-	if (config.imageProvider === 'openrouter') return createOpenRouterImageProvider(config);
+export function createImageProvider(config: AppConfig, reporter?: UsageReporter): ImageProvider {
+	if (config.imageProvider === 'openrouter') return createOpenRouterImageProvider(config, reporter);
 	if (config.imageProvider === 'local') return createLocalImageProvider(config);
 	return createMockImageProvider();
 }

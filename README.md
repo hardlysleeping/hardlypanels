@@ -6,6 +6,12 @@ Upload a comic panel, choose among three ideas, render favorites, pick a continu
 - **Canvas** at `/p/<id>/canvas` lets you explore, compare and collapse branches. The highlighted path matches Reader. Only Continue here or Insert before switches the working panel.
 - **Reader** at `/p/<id>/read` displays the chosen path and downloads a composed PNG. Vertical strips stack edge to edge.
 
+### Generating a page
+
+Select the branches you want to compare. Use **Panels per branch** to pick 1–4 panels and choose a layout. Two branches with three panels each make six image requests and produce two selectable pages. Each page counts as one step in the story. Rerendering repeats the whole page and keeps its original idea version.
+
+For multi-panel pages, Sharp center-crops each image into its cell and adds white gutters. The page follows the original upload’s aspect ratio with a 2048-pixel long edge. Single panels keep the project format. In **Lettering & layout**, use **Move to panel** to place a line, then drag the balloon and its speaker dot. **Preview** hides the editing handles.
+
 See [the handoff](docs/next-agent.md) for implementation details and next priorities.
 
 Mobile-first PWA (installable, dark "comic noir" UI) on SvelteKit, backed by a Hono API with SQLite and local file storage. Without API keys the whole loop works in **demo mode** (deterministic mock ideas + SVG storyboard renders).
@@ -82,7 +88,7 @@ The production API serves the built web app (`apps/web/build`) from the same ori
 3. `POST /api/panels/:id/ideas` (optional `instruction`, `direction: 'after' | 'before'`) sends the actual panel image to the vision model, which first reads what is really visible and then scripts exactly three concrete ideas for the panel immediately **after** or immediately **before** the current one: natural, drama, twist. Unrendered core ideas for that direction are replaced on regenerate; ideas that already have renders stay, and user-authored **custom** branches are never deleted by regeneration. A live model reply that is missing a core branch fails loudly instead of being filled with placeholder text.
 4. A custom 4th branch is added with `POST /api/panels/:id/ideas/custom` (`direction` optional): a prompt, a reference image, or both. Custom ideas are persisted as `branchType: 'custom'` with an optional `referenceImageUrl` that is passed as a second `input_references` entry to the image model.
 5. Ideas can be edited inline (`PATCH /api/ideas/:id`), then selected for render.
-6. `POST /api/panels/:id/render` with `ideaIds` creates pending renders and processes them in the background. The prompt is built from the scene summary + the idea + direction + the project's continuity bible and format (+ the custom reference when present); clients poll `GET /api/panels/:id` until renders are `done` or `failed`. Vertical-strip renders ask for a tall portrait webtoon panel designed to stack seamlessly with the reference.
+6. `POST /api/panels/:id/render` with `ideaIds`, optional `panelCount` (1–4), and optional `layoutTemplate` (see `packages/shared/src/layouts.ts`) creates pending renders and processes them in the background. The prompt is built from the scene summary + the idea + direction + the project's continuity bible and format (+ the custom reference when present); clients poll `GET /api/panels/:id` until renders are `done` or `failed`. Vertical-strip renders ask for a tall portrait webtoon panel designed to stack seamlessly with the reference.
 7. `POST /api/renders/:id/select` makes a finished render canon:
    - **after** idea: creates the next panel (`parent_panel_id`, `parent_render_id`) and adds a canonical edge from the source panel to it; the project's current panel points at the new panel.
    - **before** idea: creates the previous panel `B` and splices it into the canonical chain between the old parent `A` and the current panel `P` (`A → B → P`); the old `A → P` edge becomes a non-canonical alternate fork and is kept. Current panel points at `B`.

@@ -4,8 +4,10 @@
 	import { page } from '$app/state';
 	import {
 		MAX_IDEAS_PER_RENDER,
+		defaultTemplateId,
 		MAX_UPLOAD_BYTES,
 		UPLOAD_MIME_TYPES,
+		panelLabel,
 		type BranchIdea,
 		type GenerationDirection,
 		type HealthResponse,
@@ -21,18 +23,24 @@
 		buildStorySteps,
 		errorMessage,
 		previewItemsFromSteps,
+		resolveStoryPath,
 		type PreviewItem,
 		type StepBranch,
 		type StoryStep
 	} from '#lib';
+	import { fetchPanel, fetchProject, fetchTree, getCachedPanel, getCachedProject, getCachedTree } from '#lib/cache.js';
+	import { clearStoryPath, pathState } from '#lib/pathState.svelte.js';
 	import { reviewPanelLettering, stitchPanelsToPng } from '#lib/stitch.js';
-	import BrandMark from '#lib/components/BrandMark.svelte';
+	import BranchCanvas from '#lib/components/BranchCanvas.svelte';
+	import BranchTree from '#lib/components/BranchTree.svelte';
 	import LetterEditor from '#lib/components/LetterEditor.svelte';
 	import CustomBranchCard from '#lib/components/CustomBranchCard.svelte';
 	import DecisionTimeline from '#lib/components/DecisionTimeline.svelte';
 	import IdeaCard from '#lib/components/IdeaCard.svelte';
 	import Lightbox from '#lib/components/Lightbox.svelte';
+	import PathPicker from '#lib/components/PathPicker.svelte';
 	import ProgressStrip from '#lib/components/ProgressStrip.svelte';
+	import PageLayoutPicker from '#lib/components/PageLayoutPicker.svelte';
 	import RenderCard from '#lib/components/RenderCard.svelte';
 	import SceneRead from '#lib/components/SceneRead.svelte';
 	import Spinner from '#lib/components/Spinner.svelte';
@@ -48,9 +56,10 @@
 	let error = $state('');
 	let notice = $state('');
 
-	type Busy = '' | 'uploading' | 'ideas' | 'render' | 'select' | 'focus' | 'custom';
+	type Busy = '' | 'uploading' | 'ideas' | 'render' | 'select' | 'focus' | 'custom' | 'reroll' | 'version';
 	let busy = $state<Busy>('');
 	let ideasMore = $state(false);
+	let rerollingId = $state('');
 	let ideaDirection = $state<GenerationDirection>('after');
 
 	const busyLabel = $derived(
@@ -62,6 +71,8 @@
 					: ideaDirection === 'before'
 					? 'Reading the panel and imagining what came before…'
 					: 'Reading the panel and dreaming up branches…'
+				: busy === 'reroll'
+					? 'Rolling a fresh take on that branch…'
 				: busy === 'render'
 					? 'Starting the render…'
 					: busy === 'select'
@@ -110,6 +121,8 @@
 	const ideas = $derived(detail?.ideas ?? []);
 	const filteredIdeas = $derived(ideas.filter((idea) => (idea.direction ?? 'after') === ideaDirection));
 	const renders = $derived(detail?.renders ?? []);
+	let panelCount = $state(1);
+	let layoutTemplate = $derived(defaultTemplateId(panelCount, isWebtoon ? 'webtoon' : 'panel'));
 	const selectedIds = $derived(Object.keys(selected).filter((id) => selected[id]));
 	const pendingRenders = $derived(renders.some((r) => r.status === 'pending'));
 	const renderDirection = $derived.by<GenerationDirection | 'mixed'>(() => {
@@ -133,19 +146,25 @@
 				: 'Rendering panels'
 	);
 	const breadcrumb = $derived(tree?.breadcrumb ?? []);
-	const crumbs = $derived(
-		breadcrumb.map((crumb) => ({ ...crumb, active: crumb.id === project?.currentPanelId }))
-	);
+	const storedPathIds = $derived(pathState.selected[projectId] ?? null);
+	const activePath = $derived(tree ? resolveStoryPath(tree, storedPathIds) : null);
+	const pathIds = $derived(activePath?.panelIds ?? breadcrumb.map((crumb) => crumb.id));
+	const crumbs = $derived.by(() => {
+		if (activePath && activePath.steps.length > 0) {
+			return activePath.steps.map((step, index) => ({
+				id: step.panel.id,
+				label: panelLabel(step.panel, index),
+				active: step.panel.id === project?.currentPanelId
+			}));
+		}
+		return breadcrumb.map((crumb) => ({ ...crumb, active: crumb.id === project?.currentPanelId }));
+	});
 	const textLive = $derived(!!health && health.providers.text !== 'mock');
-	const imageLive = $derived(!!health && health.providers.image !== 'mock');
-	const statusLabel = $derived(
-		health ? (textLive && imageLive ? 'Live AI' : textLive || imageLive ? 'Partly live' : 'Demo mode') : ''
-	);
-	const pathIds = $derived(breadcrumb.map((crumb) => crumb.id));
 	const storySteps = $derived(tree ? buildStorySteps(tree.roots, pathIds) : []);
 	// Canonical path in breadcrumb order (chronological), falling back to the
 	// flagged-on-path steps if the breadcrumb is momentarily empty.
 	const pathSteps = $derived.by<StoryStep[]>(() => {
+		if (activePath && activePath.steps.length > 0) return activePath.steps;
 		const byId = new Map(storySteps.map((step) => [step.panel.id, step]));
 		const ordered = pathIds
 			.map((id) => byId.get(id))
@@ -220,11 +239,11 @@
 	}
 
 	async function refreshAll(keepSelection = false): Promise<void> {
-		const [proj, fetchedTree] = await Promise.all([api.getProject(projectId), api.getTree(projectId)]);
+		const [proj, fetchedTree] = await Promise.all([fetchProject(projectId), fetchTree(projectId)]);
 		project = proj;
 		tree = fetchedTree;
 		if (proj.currentPanelId) {
-			const nextDetail = await api.getPanel(proj.currentPanelId);
+			const nextDetail = await fetchPanel(proj.currentPanelId);
 			detail = nextDetail;
 			if (!keepSelection) {
 				const next: Record<string, boolean> = {};
@@ -240,19 +259,28 @@
 	async function refreshDetail(): Promise<void> {
 		const id = detail?.panel.id ?? project?.currentPanelId;
 		if (!id) return;
-		detail = await api.getPanel(id);
+		detail = await fetchPanel(id);
 	}
 
 	async function refreshTree(): Promise<void> {
 		try {
-			tree = await api.getTree(projectId);
+			tree = await fetchTree(projectId);
 		} catch {
 			/* non-fatal: the tree catches up on the next refresh */
 		}
 	}
 
 	async function init(): Promise<void> {
-		loaded = false;
+		const cachedProject = getCachedProject(projectId);
+		const cachedTree = getCachedTree(projectId);
+		if (cachedProject && cachedTree) {
+			project = cachedProject;
+			tree = cachedTree;
+			detail = cachedProject.currentPanelId ? getCachedPanel(cachedProject.currentPanelId) : null;
+			loaded = true;
+		} else {
+			loaded = false;
+		}
 		loadError = '';
 		error = '';
 		notice = '';
@@ -262,7 +290,7 @@
 			health = await healthPromise;
 			loaded = true;
 		} catch (err) {
-			loadError = errorMessage(err);
+			if (!loaded) loadError = errorMessage(err);
 			loaded = true;
 		}
 	}
@@ -524,11 +552,49 @@
 		}
 	}
 
+	function replaceIdea(updated: BranchIdea): void {
+		if (detail) {
+			detail = { ...detail, ideas: detail.ideas.map((item) => (item.id === updated.id ? updated : item)) };
+		}
+	}
+
+	async function rerollIdea(id: string): Promise<void> {
+		if (busy) return;
+		error = '';
+		notice = '';
+		rerollingId = id;
+		busy = 'reroll';
+		try {
+			const { idea } = await api.rerollIdea(id, direction.trim() || undefined);
+			replaceIdea(idea);
+			void refreshTree();
+		} catch (err) {
+			error = errorMessage(err);
+		} finally {
+			busy = '';
+			rerollingId = '';
+		}
+	}
+
+	async function setIdeaVersion(id: string, index: number): Promise<void> {
+		if (busy) return;
+		error = '';
+		notice = '';
+		busy = 'version';
+		try {
+			const { idea } = await api.setIdeaVersion(id, index);
+			replaceIdea(idea);
+			void refreshTree();
+		} catch (err) {
+			error = errorMessage(err);
+		} finally {
+			busy = '';
+		}
+	}
+
 	async function saveIdea(id: string, patch: { title: string; description: string }): Promise<void> {
 		const { idea } = await api.updateIdea(id, patch);
-		if (detail) {
-			detail = { ...detail, ideas: detail.ideas.map((item) => (item.id === id ? idea : item)) };
-		}
+		replaceIdea(idea);
 		void refreshTree();
 	}
 
@@ -539,7 +605,7 @@
 		notice = '';
 		busy = 'render';
 		try {
-			await api.renderIdeas(panelId, selectedIds);
+			await api.renderIdeas(panelId, selectedIds, { panelCount, layoutTemplate });
 			selected = {};
 			await refreshDetail();
 			await refreshTree();
@@ -618,6 +684,7 @@
 		notice = '';
 		busy = 'focus';
 		try {
+			if (!pathIds.includes(panelId)) clearStoryPath(projectId);
 			await api.setCurrentPanel(projectId, panelId);
 			await refreshAll();
 			window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -658,65 +725,31 @@
 	</div>
 {/snippet}
 
-<div class="min-h-dvh">
-	<header class="sticky top-0 z-30 border-b border-line-soft/80 bg-ink/90 backdrop-blur-md">
-		<div class="mx-auto max-w-4xl px-4 sm:px-6">
-			<div class="flex flex-wrap items-center gap-x-2 gap-y-2 py-2.5 sm:flex-nowrap sm:gap-3">
-				<a href="/" class="flex min-h-11 shrink-0 items-center gap-2 text-cream transition hover:text-ember" aria-label="HardlyPanels home">
-					<BrandMark size={24} class="sm:hidden" />
-					<BrandMark size={26} class="hidden sm:block" />
-					<span class="display hidden text-[1.35rem] leading-none sm:inline">HardlyPanels</span>
-				</a>
-				{#if project}
-					<span class="hidden h-5 w-px shrink-0 bg-line sm:block" aria-hidden="true"></span>
-					<div class="order-last flex min-w-0 basis-full items-center gap-2 sm:order-none sm:flex-1 sm:basis-auto">
-						<h1 class="min-w-0 truncate text-base font-semibold tracking-tight text-cream sm:text-lg">{project.project.title}</h1>
-						{#if project.project.format === 'webtoon'}
-							<span class="chip chip-ember shrink-0">Vertical strip</span>
-						{/if}
-					</div>
-				{/if}
-				<span class="ml-auto flex shrink-0 items-center gap-1 sm:ml-0 sm:gap-1.5">
-					{#if health && statusLabel === 'Demo mode'}
-						<span class="chip" title="No API keys configured — analysis and renders use built-in placeholders.">Demo mode</span>
-					{:else if health && statusLabel === 'Partly live'}
-						<span class="chip chip-ember" title="One half is live; the other still uses built-in placeholders.">Partly live</span>
-					{:else if health}
-						<span class="chip chip-ok">Live AI</span>
+<div>
+	<main class="mx-auto w-full max-w-5xl px-4 pb-24 pt-5 sm:px-6">
+		{#if project && crumbs.length > 1}
+			<nav
+				aria-label="Branch path"
+				class="no-scrollbar -mx-4 mb-4 flex items-center gap-1 overflow-x-auto border-b border-line-soft px-4 pb-2 text-xs sm:mx-0 sm:px-0"
+			>
+				{#each crumbs as crumb, index (crumb.id)}
+					{#if index > 0}
+						<span class="shrink-0 text-faint" aria-hidden="true">›</span>
 					{/if}
-					{#if currentPanel}
-						<a href={`/p/${projectId}/canvas`} class="btn btn-sm min-h-11">Canvas</a>
-						<a href={`/p/${projectId}/read`} class="btn btn-sm min-h-11" title="Read the chosen path as a scroll-through comic">Reader</a>
-					{/if}
-					<a href="/settings" class="btn btn-quiet btn-sm min-h-11" title="AI keys and model settings" aria-label="Settings">
-						<span aria-hidden="true">⚙</span><span class="hidden sm:inline">Settings</span>
-					</a>
-				</span>
-			</div>
-			{#if project && crumbs.length > 1}
-				<nav aria-label="Branch path" class="no-scrollbar -mx-4 flex items-center gap-1 overflow-x-auto border-t border-line-soft/60 px-4 py-2 text-xs sm:mx-0 sm:px-0">
-					{#each crumbs as crumb, index (crumb.id)}
-						{#if index > 0}
-							<span class="shrink-0 text-faint" aria-hidden="true">›</span>
-						{/if}
-						<button
-							type="button"
-							class="min-h-11 max-w-[11rem] shrink-0 truncate rounded-full border px-2.5 py-1 font-medium transition {crumb.active
-								? 'border-ember/60 bg-ember/10 text-ember'
-								: 'border-line text-muted enabled:hover:border-line enabled:hover:text-cream'}"
-							aria-current={crumb.active ? 'page' : undefined}
-							disabled={busy !== '' || crumb.active}
-							onclick={() => focusPanel(crumb.id)}
-						>
-							{crumb.label}
-						</button>
-					{/each}
-				</nav>
-			{/if}
-		</div>
-	</header>
-
-	<main class="mx-auto w-full max-w-4xl px-4 pb-24 pt-5 sm:px-6">
+					<button
+						type="button"
+						class="min-h-11 max-w-[11rem] shrink-0 truncate rounded-full border px-2.5 py-1 font-medium transition {crumb.active
+							? 'border-ember/60 bg-ember/10 text-ember'
+							: 'border-line text-muted enabled:hover:border-line enabled:hover:text-cream'}"
+						aria-current={crumb.active ? 'page' : undefined}
+						disabled={busy !== '' || crumb.active}
+						onclick={() => focusPanel(crumb.id)}
+					>
+						{crumb.label}
+					</button>
+				{/each}
+			</nav>
+		{/if}
 		{#if !loaded}
 			<div role="status" aria-live="polite">
 				<span class="sr-only">Opening story…</span>
@@ -1048,7 +1081,6 @@
 							<h2 class="section-title">{ideaDirection === 'before' ? 'Previous-panel ideas' : 'Next-panel ideas'}</h2>
 						</div>
 						<div class="flex flex-wrap items-center gap-2">
-							{@render directionSwitch('Idea direction')}
 							<button
 								type="button"
 								class="btn btn-quiet btn-sm min-h-11 shrink-0"
@@ -1095,7 +1127,10 @@
 								{idea}
 								selected={!!selected[idea.id]}
 								disabled={busy !== ''}
+								rerolling={busy === 'reroll' && rerollingId === idea.id}
 								onToggle={toggleIdea}
+								onReroll={rerollIdea}
+								onVersion={setIdeaVersion}
 								onSave={saveIdea}
 								onPreview={openIdeaPreview}
 							/>
@@ -1115,14 +1150,13 @@
 							<p class="text-xs text-faint">Not feeling these? Show more adds three fresh options without replacing them.</p>
 						</div>
 					{/if}
+					<PageLayoutPicker
+						bind:count={panelCount}
+						bind:template={layoutTemplate}
+						branches={selectedIds.length}
+						disabled={busy !== ''}
+					/>
 					<div class="mt-4 flex flex-col items-center gap-2">
-						<p class="text-xs font-semibold text-muted" role="status" aria-live="polite">
-							{#if selectedIds.length === 0}
-								No branches selected · pick 1–{MAX_IDEAS_PER_RENDER}
-							{:else}
-								{selectedIds.length} of {MAX_IDEAS_PER_RENDER} selected for render
-							{/if}
-						</p>
 						<button
 							type="button"
 							class="btn btn-primary btn-lg w-full sm:w-auto sm:min-w-[19rem]"
@@ -1137,7 +1171,6 @@
 								Render {selectedIds.length} selected {selectedIds.length === 1 ? 'branch' : 'branches'}
 							{/if}
 						</button>
-						<p class="text-xs text-faint">Only the branches you choose get rendered.</p>
 					</div>
 				</section>
 
@@ -1170,6 +1203,56 @@
 						</div>
 					</section>
 				{/if}
+			{/if}
+
+			<!-- Story canvas preview -->
+			{#if tree && tree.roots.length > 0}
+				<section class="mt-10 scroll-mt-28" id="story-canvas">
+					<hr class="rule mb-6" />
+					<div class="flex flex-wrap items-end justify-between gap-3">
+						<div class="min-w-0">
+							<h2 class="section-title">Story canvas</h2>
+							<p class="mt-1.5 max-w-2xl text-sm text-muted">
+								Every chosen panel stays in the story map — including panels inserted before or after. Click a panel to make it the current one, or open the full canvas to compare branches.
+							</p>
+						</div>
+						<a
+							href={`/p/${projectId}/canvas`}
+							class="btn btn-quiet btn-sm min-h-11 shrink-0"
+						>Open full canvas →</a
+						>
+					</div>
+					<div class="mt-4">
+						<PathPicker {projectId} {tree} />
+					</div>
+					<div class="canvas-preview mt-3 overflow-hidden rounded-[1.25rem] border border-line bg-ink">
+						<BranchCanvas
+							{projectId}
+							viewKey="create-preview"
+							{pathIds}
+							selectedId={project.currentPanelId ?? ''}
+							roots={tree.roots}
+							links={tree.links ?? []}
+							currentPanelId={project.currentPanelId}
+							disabled={busy !== ''}
+							onFocus={focusPanel}
+						/>
+					</div>
+					<details class="card mt-4 overflow-hidden px-4 sm:px-5">
+						<summary class="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 py-3 text-sm font-semibold text-cream [&::-webkit-details-marker]:hidden">
+							<span class="flex items-center gap-2"><span class="text-muted" aria-hidden="true">↳</span> List view</span>
+							<span class="text-xs font-normal text-faint">Accessible tree of every panel</span>
+						</summary>
+						<div class="border-t border-line-soft py-3">
+							<BranchTree
+								roots={tree.roots}
+								currentPanelId={project.currentPanelId}
+								disabled={busy !== ''}
+								onFocus={focusPanel}
+							/>
+						</div>
+					</details>
+				</section>
 			{/if}
 
 			<!-- Decision timeline -->
@@ -1208,6 +1291,18 @@
 {/if}
 
 <style>
+	.canvas-preview {
+		height: clamp(360px, 46vh, 460px);
+	}
+	.canvas-preview :global(.branch-canvas) {
+		border: 0;
+		border-radius: 0;
+	}
+	@media (max-width: 520px) {
+		.canvas-preview {
+			height: 360px;
+		}
+	}
 	.disclosure-chevron {
 		transition: transform 150ms ease;
 	}

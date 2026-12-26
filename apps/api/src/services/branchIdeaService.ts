@@ -5,9 +5,9 @@ import {
 	type Panel,
 	type SceneSummary
 } from '@hardlypanels/shared';
-import { HttpError, notFound, safeErrorMessage } from '../utils/errors.js';
+import { HttpError, badRequest, notFound, safeErrorMessage } from '../utils/errors.js';
 import { newId, nowIso } from '../utils/id.js';
-import { normalizeIdeas } from '../ai/prompts.js';
+import { IdeaValidationError, normalizeIdeas, type IdeaDraft } from '../ai/prompts.js';
 import type { Repo } from '../db/repo.js';
 import type { LocalStorage } from '../storage/local.js';
 import type { TextProvider } from '../ai/text.js';
@@ -74,7 +74,17 @@ export class BranchIdeaService {
 			tone: 'custom',
 			referenceImageUrl,
 			direction: input.direction === 'before' ? 'before' : 'after',
-			createdAt
+			createdAt,
+			versions: [
+				{
+					title,
+					description: prompt || 'Continue from the reference image, keeping the comic continuity.',
+					tone: 'custom',
+					shotSuggestion: '',
+					createdAt
+				}
+			],
+			versionIndex: 0
 		};
 
 		this.repo.insertIdeas([idea]);
@@ -145,6 +155,16 @@ export class BranchIdeaService {
 			referenceImageUrl: null,
 			direction: dir,
 			createdAt,
+			versions: [
+				{
+					title: draft.title,
+					description: draft.description,
+					tone: draft.tone,
+					shotSuggestion: draft.shotSuggestion,
+					createdAt
+				}
+			],
+			versionIndex: 0,
 			...draft
 		}));
 
@@ -156,6 +176,109 @@ export class BranchIdeaService {
 			.listIdeasForPanel(panelId)
 			.filter((idea) => idea.direction === dir && idea.branchType !== 'custom');
 		return { ideas: current, sceneSummary: summary };
+	}
+
+	async reroll(ideaId: string, instruction?: string): Promise<BranchIdea> {
+		const idea = this.repo.getIdea(ideaId);
+		if (!idea) throw notFound('Branch idea not found');
+		if (idea.branchType === 'custom') {
+			throw badRequest('Custom branches are yours — only generated ideas can be rerolled');
+		}
+		const panel = this.repo.getPanel(idea.panelId);
+		if (!panel) throw notFound('Panel not found');
+		const dir: GenerationDirection = idea.direction === 'before' ? 'before' : 'after';
+		const cleanInstruction = instruction?.trim().slice(0, 300) || undefined;
+
+		let summary: SceneSummary;
+		try {
+			summary = await this.analysis.ensureSummaryForPanel(panel);
+		} catch (err) {
+			throw new HttpError(502, 'text_provider_error', `Could not read the panel: ${safeErrorMessage(err)}`);
+		}
+
+		// Never repeat a previous take on this card, or any take/option on another card.
+		const otherCards = this.repo
+			.listAllIdeasForPanel(panel.id)
+			.filter(
+				(other) =>
+					other.id !== idea.id &&
+					other.direction === dir &&
+					other.branchType !== 'custom'
+			);
+		const avoidIdeas = [
+			...idea.versions.map((version) => ({
+				branchType: idea.branchType,
+				title: version.title,
+				description: version.description
+			})),
+			...otherCards.flatMap((other) =>
+				other.versions.map((version) => ({
+					branchType: other.branchType,
+					title: version.title,
+					description: version.description
+				}))
+			)
+		];
+
+		const project = this.repo.getProject(panel.projectId);
+		const bible = {
+			stylePrompt: project?.stylePrompt ?? '',
+			cast: project?.cast ?? []
+		};
+		const history = dir === 'before' ? [] : this.buildHistory(panel);
+		const currentMemory = this.memory(panel, summary);
+		if (currentMemory) history.push('Current panel: ' + currentMemory);
+
+		let draft: IdeaDraft | null = null;
+		let lastError: unknown = null;
+		for (let attempt = 0; attempt < 2; attempt += 1) {
+			try {
+				draft = await this.text.rerollIdea({
+					summary,
+					idea,
+					avoidIdeas,
+					instruction: cleanInstruction,
+					history,
+					bible
+				});
+				break;
+			} catch (err) {
+				lastError = err;
+				if (err instanceof IdeaValidationError && attempt === 0) continue;
+				throw new HttpError(502, 'text_provider_error', `Could not reroll the idea: ${safeErrorMessage(err)}`);
+			}
+		}
+		if (!draft) {
+			throw new HttpError(502, 'text_provider_error', `Could not reroll the idea: ${safeErrorMessage(lastError)}`);
+		}
+
+		const createdAt = nowIso();
+		const updated = this.repo.appendIdeaVersion(
+			ideaId,
+			{
+				title: draft.title,
+				description: draft.description,
+				tone: draft.tone,
+				shotSuggestion: draft.shotSuggestion
+			},
+			createdAt
+		);
+		if (!updated) throw notFound('Branch idea not found');
+		this.repo.touchProject(panel.projectId, createdAt);
+		return updated;
+	}
+
+	setVersion(ideaId: string, index: number): BranchIdea {
+		const idea = this.repo.getIdea(ideaId);
+		if (!idea) throw notFound('Branch idea not found');
+		if (!Number.isInteger(index) || index < 0 || index >= idea.versions.length) {
+			throw badRequest('That version does not exist');
+		}
+		const updated = this.repo.setIdeaVersion(ideaId, index);
+		if (!updated) throw notFound('Branch idea not found');
+		const panel = this.repo.getPanel(idea.panelId);
+		if (panel) this.repo.touchProject(panel.projectId, nowIso());
+		return updated;
 	}
 
 	private memory(panel: Panel, summary = panel.sceneSummary): string {

@@ -2002,3 +2002,184 @@ test('layout is editable without regenerating art and survives tree rebuilds', a
 	assert.equal(tree.roots[0].renders.length,0);
 	assert.equal((await save([])).status,200);
 });
+
+test('reroll keeps every take: new active version, distinct branches, back/forward history persists, custom rejected', async () => {
+	const created = await json<ProjectDetail>(await app.request('/api/projects', {
+		method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Reroll story' })
+	}));
+	const projectId = created.project.id;
+	const { panel } = await json<UploadPanelResponse>(await app.request(`/api/projects/${projectId}/panels/upload`, {
+		method: 'POST', body: uploadForm(PNG_1X1)
+	}));
+	const initial = await json<IdeasResponse>(await app.request(`/api/panels/${panel.id}/ideas`, {
+		method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}'
+	}));
+	const pick = initial.ideas[0];
+	assert.equal(pick.versions.length, 1);
+	assert.equal(pick.versionIndex, 0);
+
+	// first reroll appends a second take and makes it active without losing the original
+	let res = await app.request(`/api/ideas/${pick.id}/reroll`, {
+		method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}'
+	});
+	assert.equal(res.status, 200);
+	const second = (await json<{ idea: BranchIdea }>(res)).idea;
+	assert.equal(second.id, pick.id);
+	assert.equal(second.versions.length, 2);
+	assert.equal(second.versionIndex, 1);
+	assert.equal(second.versions[0].title, pick.title);
+	assert.equal(second.title, second.versions[1].title);
+	assert.notEqual(second.title, pick.title);
+	assert.notEqual(second.description, pick.description);
+
+	// second reroll yields a third distinct take
+	res = await app.request(`/api/ideas/${pick.id}/reroll`, {
+		method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}'
+	});
+	const third = (await json<{ idea: BranchIdea }>(res)).idea;
+	assert.equal(third.versions.length, 3);
+	assert.equal(third.versionIndex, 2);
+	assert.equal(new Set(third.versions.map((v) => v.title)).size, 3);
+	assert.equal(new Set(third.versions.map((v) => v.description)).size, 3);
+
+	// history survives a refresh (re-reading the panel from the server)
+	const refreshed = await json<PanelDetail>(await app.request(`/api/panels/${panel.id}`));
+	const persisted = refreshed.ideas.find((idea) => idea.id === pick.id)!;
+	assert.equal(persisted.versions.length, 3);
+	assert.equal(persisted.versionIndex, 2);
+
+	// back/forward flips the active take without deleting any
+	res = await app.request(`/api/ideas/${pick.id}/version`, {
+		method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ index: 0 })
+	});
+	assert.equal(res.status, 200);
+	const back = (await json<{ idea: BranchIdea }>(res)).idea;
+	assert.equal(back.versionIndex, 0);
+	assert.equal(back.title, pick.title);
+	assert.equal(back.versions.length, 3);
+	res = await app.request(`/api/ideas/${pick.id}/version`, {
+		method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ index: 1 })
+	});
+	const forward = (await json<{ idea: BranchIdea }>(res)).idea;
+	assert.equal(forward.versionIndex, 1);
+	assert.equal(forward.title, second.versions[1].title);
+	res = await app.request(`/api/ideas/${pick.id}/version`, {
+		method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ index: 9 })
+	});
+	assert.equal(res.status, 400);
+
+	// other cards' rerolls avoid every take of every other non-custom card
+	const other = initial.ideas[1];
+	res = await app.request(`/api/ideas/${other.id}/reroll`, {
+		method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}'
+	});
+	const otherRerolled = (await json<{ idea: BranchIdea }>(res)).idea;
+	const allTitles = [pick, other].flatMap((idea) => idea.id === pick.id ? third.versions.map((v) => v.title) : [...idea.versions.map((v) => v.title), otherRerolled.title]);
+	assert.equal(new Set(allTitles).size, allTitles.length);
+	const pickTitles = new Set(third.versions.map((v) => v.title));
+	assert.ok(!pickTitles.has(otherRerolled.title));
+
+	// custom branch is user-authored and cannot be rerolled
+	res = await app.request(`/api/panels/${panel.id}/ideas/custom`, {
+		method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'Let her win' })
+	});
+	assert.equal(res.status, 201);
+	const custom = (await json<CustomIdeaResponse>(res)).idea;
+	res = await app.request(`/api/ideas/${custom.id}/reroll`, {
+		method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}'
+	});
+	assert.equal(res.status, 400);
+});
+
+test('page render validates layouts, follows the upload ratio and preserves the chosen take', async () => {
+	const { default: sharp } = await import('sharp');
+	const post = (path: string, data: object) => app.request('/api/' + path, {
+		method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data)
+	});
+	const { project } = await json<ProjectDetail>(await post('projects', { title: 'Page test' }));
+	const source = await sharp({ create: { width: 300, height: 400, channels: 3, background: 'navy' } }).png().toBuffer();
+	const { panel } = await json<UploadPanelResponse>(await app.request(`/api/projects/${project.id}/panels/upload`, {
+		method: 'POST', body: uploadForm(source)
+	}));
+	const { ideas } = await json<IdeasResponse>(await post(`panels/${panel.id}/ideas`, {}));
+	const render = (panelCount: unknown, layoutTemplate?: string) => post(`panels/${panel.id}/render`, {
+		ideaIds: [ideas[0].id], panelCount, layoutTemplate
+	});
+	for (const count of [0, 1.5, 5, '3', null]) assert.equal((await render(count)).status, 400);
+	assert.equal((await render(3, 'grid')).status, 400);
+	assert.equal((await render(4, 'unknown')).status, 400);
+	assert.equal(ctx.repo.listRendersForPanel(panel.id).length, 0);
+	const { renders: [started] } = await json<PanelDetail>(await render(3, 'wide-top-split'));
+	await ctx.renders.settle();
+	const done = ctx.repo.getRender(started.id)!;
+	assert.equal(done.status, 'done', done.error ?? '');
+	assert.equal(done.panelCount, 3);
+	const png = sharp(Buffer.from(await (await app.request(done.imageUrl!)).arrayBuffer()));
+	const { width, height } = await png.metadata();
+	assert.deepEqual([width, height], [1536, 2048]);
+	const pixel = async (left: number, top: number) =>
+		[...await png.clone().extract({ left, top, width: 1, height: 1 }).removeAlpha().raw().toBuffer()];
+	assert.deepEqual(await pixel(768, 1500), [255, 255, 255]);
+	assert.notDeepEqual(await pixel(500, 1500), [255, 255, 255]);
+	await post(`ideas/${ideas[0].id}/reroll`, {});
+	assert.notEqual(ctx.repo.getIdea(ideas[0].id)?.title, ideas[0].title);
+	const retry = ctx.renders.rerender(done.id, 'Keep the train visible.');
+	await ctx.renders.settle();
+	assert.equal(retry.layoutTemplate, done.layoutTemplate);
+	assert.equal(retry.idea?.title, ideas[0].title);
+	const child = ctx.renders.selectRender(retry.id).panel;
+	assert.equal(ctx.repo.getPanel(child.id)?.layoutTemplate, 'wide-top-split');
+	assert.equal(child.selectedBranchLabel, ideas[0].title);
+});
+
+test('multi-panel pages on generated panels (including a spliced prequel) keep the original upload ratio', async () => {
+	const { default: sharp } = await import('sharp');
+	const post = (path: string, data: object) => app.request('/api/' + path, {
+		method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data)
+	});
+	const { project } = await json<ProjectDetail>(await post('projects', { title: 'Provenance page test' }));
+	const source = await sharp({ create: { width: 320, height: 180, channels: 3, background: 'navy' } }).png().toBuffer();
+	const { panel: upload } = await json<UploadPanelResponse>(await app.request(`/api/projects/${project.id}/panels/upload`, {
+		method: 'POST', body: uploadForm(source)
+	}));
+
+	// First generation from the upload: a square 1024x1024 mock panel (ratio 1:1, unlike the 16:9 upload).
+	const { ideas: fromUpload } = await json<IdeasResponse>(await post(`panels/${upload.id}/ideas`, {}));
+	const { renders: [first] } = await json<PanelDetail>(await post(`panels/${upload.id}/render`, {
+		ideaIds: [fromUpload[0].id]
+	}));
+	await ctx.renders.settle();
+	const generated = ctx.renders.selectRender(first.id).panel;
+	assert.equal(generated.parentPanelId, upload.id);
+
+	// A two-panel page made from the generated square panel still lays out on the original 16:9 upload.
+	const { ideas: fromGenerated } = await json<IdeasResponse>(await post(`panels/${generated.id}/ideas`, {}));
+	const { renders: [pageRender] } = await json<PanelDetail>(await post(`panels/${generated.id}/render`, {
+		ideaIds: [fromGenerated[0].id], panelCount: 2, layoutTemplate: 'two-rows'
+	}));
+	await ctx.renders.settle();
+	const done = ctx.repo.getRender(pageRender.id)!;
+	assert.equal(done.status, 'done', done.error ?? '');
+	let meta = await sharp(Buffer.from(await (await app.request(done.imageUrl!)).arrayBuffer())).metadata();
+	assert.deepEqual([meta.width, meta.height], [2048, 1152]);
+
+	// Insert a prequel B before the generated panel; its parentRenderId points at the render made from the generated panel.
+	const { ideas: beforeIdeas } = await json<IdeasResponse>(await post(`panels/${generated.id}/ideas`, { direction: 'before' }));
+	const { renders: [beforeRender] } = await json<PanelDetail>(await post(`panels/${generated.id}/render`, {
+		ideaIds: [beforeIdeas[0].id]
+	}));
+	await ctx.renders.settle();
+	const prequel = ctx.renders.selectRender(beforeRender.id).panel;
+	assert.equal(ctx.repo.getPanel(generated.id)?.parentPanelId, prequel.id);
+
+	// A page rendered from the inserted prequel still finds the original upload through the splice.
+	const { ideas: fromPrequel } = await json<IdeasResponse>(await post(`panels/${prequel.id}/ideas`, {}));
+	const { renders: [prequelPage] } = await json<PanelDetail>(await post(`panels/${prequel.id}/render`, {
+		ideaIds: [fromPrequel[0].id], panelCount: 3, layoutTemplate: 'three-rows'
+	}));
+	await ctx.renders.settle();
+	const donePrequel = ctx.repo.getRender(prequelPage.id)!;
+	assert.equal(donePrequel.status, 'done', donePrequel.error ?? '');
+	meta = await sharp(Buffer.from(await (await app.request(donePrequel.imageUrl!)).arrayBuffer())).metadata();
+	assert.deepEqual([meta.width, meta.height], [2048, 1152]);
+});

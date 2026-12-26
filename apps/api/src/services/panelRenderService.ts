@@ -1,14 +1,17 @@
-import { MAX_IDEAS_PER_RENDER, type Panel, type Render } from '@hardlypanels/shared';
+import { PageRenderError, renderPage } from './pageComposition.js';
+import { defaultTemplateId, findTemplate, MAX_IDEAS_PER_RENDER, type Panel, type Render } from '@hardlypanels/shared';
 import { badRequest, conflict, HttpError, notFound, safeErrorMessage } from '../utils/errors.js';
 import { newId, nowIso } from '../utils/id.js';
 import { buildRenderPrompt } from '../ai/prompts.js';
 import type { Repo } from '../db/repo.js';
 import type { LocalStorage } from '../storage/local.js';
-import type { ImageProvider } from '../ai/image.js';
+import type { ImageEditInput, ImageProvider } from '../ai/image.js';
 import type { PanelAnalysisService } from './panelAnalysisService.js';
 
 export interface RenderRequest {
 	ideaIds: string[];
+	panelCount?: number;
+	layoutTemplate?: string;
 	/** Full prompt override (used by "Edit prompt" flows). */
 	prompt?: string;
 }
@@ -32,6 +35,10 @@ export class PanelRenderService {
 		if (ideaIds.length === 0) throw badRequest('Select at least one idea to render');
 		if (ideaIds.length > MAX_IDEAS_PER_RENDER) throw badRequest(`Render at most ${MAX_IDEAS_PER_RENDER} branches at once`);
 
+		const count = input.panelCount ?? 1;
+		const template = findTemplate(input.layoutTemplate ?? defaultTemplateId(count, this.repo.getProject(panel.projectId)?.format));
+		if (!template || template.count !== count) throw badRequest('Choose a matching layout for 1–4 panels');
+
 		const promptOverride = typeof input.prompt === 'string' ? input.prompt.trim().slice(0, 6000) : '';
 		if (promptOverride && ideaIds.length > 1) throw badRequest('A custom prompt can only apply to a single idea');
 		if (input.prompt !== undefined && !promptOverride) throw badRequest('Prompt cannot be empty');
@@ -48,6 +55,12 @@ export class PanelRenderService {
 				id: newId('render'),
 				panelId,
 				branchIdeaId: idea.id,
+				idea: {
+					id: idea.id, branchType: idea.branchType, title: idea.title, description: idea.description,
+					tone: idea.tone, shotSuggestion: idea.shotSuggestion, referenceImageUrl: idea.referenceImageUrl,
+					direction: idea.direction
+				},
+				layoutTemplate: template.id,
 				promptUsed: promptOverride,
 				createdAt
 			})
@@ -72,13 +85,24 @@ export class PanelRenderService {
 		}
 
 		const createdAt = nowIso();
-		const render = this.repo.insertRender({
-			id: newId('render'),
-			panelId: previous.panelId,
-			branchIdeaId: previous.branchIdeaId,
-			promptUsed,
-			createdAt
-		});
+		// A rerender of a failed page can reuse tiles that already succeeded when neither
+		// the prompt nor the layout changed, so the user pays only for the missing cells.
+		const resumable =
+			previous.status === 'failed' &&
+			previous.promptUsed === promptUsed &&
+			this.repo.getRenderPartial(previous.id).some(Boolean);
+		const render = this.repo.insertRender(
+			{
+				id: newId('render'),
+				panelId: previous.panelId,
+				branchIdeaId: previous.branchIdeaId,
+				idea: previous.idea,
+				layoutTemplate: previous.layoutTemplate,
+				promptUsed,
+				createdAt
+			},
+			resumable ? previous.id : null
+		);
 		const panel = this.repo.getPanel(previous.panelId);
 		if (panel) this.repo.touchProject(panel.projectId, createdAt);
 		this.spawn(render.id);
@@ -113,6 +137,7 @@ export class PanelRenderService {
 			projectId: sourcePanel.projectId,
 			parentPanelId: direction === 'before' ? oldParentId : sourcePanel.id,
 			parentRenderId: render.id,
+			layoutTemplate: render.layoutTemplate,
 			imageUrl: render.imageUrl,
 			sourceType: 'generated',
 			sceneSummary: null,
@@ -178,6 +203,15 @@ export class PanelRenderService {
 		}
 	}
 
+	/**
+	 * Renders are processed in memory, so a crash or hard kill leaves their rows
+	 * `pending` forever and the Create page polls them indefinitely. Fail them once
+	 * on server start; the existing Rerender action can retry the page.
+	 */
+	reconcilePending(): number {
+		return this.repo.failPendingRenders('The server restarted before this render finished. Rerender to continue.');
+	}
+
 	private spawn(renderId: string): void {
 		const job = this.processRender(renderId)
 			.catch(() => {
@@ -187,6 +221,41 @@ export class PanelRenderService {
 				this.jobs.delete(job);
 			});
 		this.jobs.add(job);
+	}
+
+	// Follow generation provenance, since inserting a prequel changes story parents.
+	private async originalUpload(panel: Panel): Promise<Buffer> {
+		const seen = new Set<string>();
+		while (panel.sourceType !== 'upload') {
+			const render = panel.parentRenderId && this.repo.getRender(panel.parentRenderId);
+			const source = render && this.repo.getPanel(render.panelId);
+			if (!source || seen.has(source.id)) throw new Error('Original upload not found');
+			seen.add(source.id);
+			panel = source;
+		}
+		return this.storage.read(panel.imageUrl.slice('/files/'.length));
+	}
+
+	/**
+	 * Load tiles saved by the failed attempt this render resumes. Any missing or
+	 * unreadable tile is skipped so that cell is simply regenerated.
+	 */
+	private async resumeTiles(renderId: string, count: number): Promise<{ tiles: Array<Buffer | undefined>; urls: string[] }> {
+		const sourceId = this.repo.getRenderResumeFrom(renderId);
+		if (!sourceId) return { tiles: [], urls: [] };
+		const urls = this.repo.getRenderPartial(sourceId).slice(0, count);
+		const tiles: Array<Buffer | undefined> = [];
+		const used: string[] = [];
+		for (const [index, url] of urls.entries()) {
+			if (!url) continue;
+			try {
+				tiles[index] = await this.storage.read(url.slice('/files/'.length));
+				used.push(url);
+			} catch {
+				tiles[index] = undefined;
+			}
+		}
+		return { tiles, urls: used };
 	}
 
 	private async processRender(renderId: string): Promise<void> {
@@ -223,7 +292,8 @@ export class PanelRenderService {
 					hasReferenceImage: !!idea?.referenceImageUrl,
 					direction,
 					bible,
-					format
+					pageCount: render.panelCount,
+					format: render.panelCount > 1 ? 'panel' : format
 				});
 				this.repo.updateRenderPrompt(render.id, promptUsed);
 			}
@@ -233,7 +303,7 @@ export class PanelRenderService {
 			if (idea?.referenceImageUrl) {
 				referenceDataUrl = await this.storage.toDataUrl(idea.referenceImageUrl);
 			}
-			const result = await this.image.edit({
+			const input: ImageEditInput = {
 				sourceDataUrl,
 				prompt: promptUsed,
 				referenceDataUrl,
@@ -250,13 +320,33 @@ export class PanelRenderService {
 							direction
 						}
 					: undefined
-			});
+			};
+			const template = findTemplate(render.layoutTemplate);
+			if (!template) throw new Error('Unknown page layout');
+			let result: { data: Buffer; costUsd: number; ext: string };
+			if (template.count === 1) {
+				result = await this.image.edit(input);
+			} else {
+				const resume = await this.resumeTiles(render.id, template.count);
+				const partial: Array<string | null> = [];
+				result = await renderPage(this.image, input, template, await this.originalUpload(panel), {
+					resumeTiles: resume.tiles,
+					onTile: async (index, tile) => {
+						const saved = await this.storage.save(tile, 'renders', `partial/${render.id}-cell-${index + 1}`, 'png');
+						partial[index] = saved.url;
+						this.repo.setRenderPartial(render.id, partial);
+					}
+				});
+				/* The composed page supersedes the partial tiles, including any reused from a failed attempt. */
+				for (const url of resume.urls) await this.storage.removeUrl(url).catch(() => {});
+				for (const url of partial) if (url) await this.storage.removeUrl(url).catch(() => {});
+			}
 			const saved = await this.storage.save(result.data, 'renders', render.id, result.ext);
 			this.repo.markRenderDone(render.id, saved.url, result.costUsd);
 			this.repo.touchProject(panel.projectId, nowIso());
 		} catch (err) {
 			const message = err instanceof HttpError ? err.message : safeErrorMessage(err);
-			this.repo.markRenderFailed(renderId, message);
+			this.repo.markRenderFailed(renderId, message, err instanceof PageRenderError ? err.costUsd : 0);
 		}
 	}
 }

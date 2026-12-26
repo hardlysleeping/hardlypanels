@@ -85,8 +85,12 @@ export function registerPanelRoutes(app: Hono, ctx: AppContext): void {
 			throw badRequest('ideaIds must be a list of idea ids');
 		}
 		if (body.prompt !== undefined && typeof body.prompt !== 'string') throw badRequest('prompt must be text');
+		if (body.panelCount !== undefined && typeof body.panelCount !== 'number') throw badRequest('Invalid panel count');
+		if (body.layoutTemplate !== undefined && typeof body.layoutTemplate !== 'string') throw badRequest('Invalid page layout');
 		const renders = ctx.renders.requestRenders(c.req.param('id'), {
 			ideaIds: ideaIds as string[],
+			panelCount: body.panelCount,
+			layoutTemplate: body.layoutTemplate,
 			prompt: typeof body.prompt === 'string' ? body.prompt : undefined
 		});
 		return c.json({ renders }, 202);

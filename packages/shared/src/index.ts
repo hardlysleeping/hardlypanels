@@ -46,6 +46,14 @@ export interface SceneSummary {
 	likely_story_context: string;
 }
 
+export interface BranchIdeaVersion {
+	title: string;
+	description: string;
+	tone: string;
+	shotSuggestion: string;
+	createdAt: string;
+}
+
 export interface BranchIdea {
 	id: string;
 	panelId: string;
@@ -59,6 +67,9 @@ export interface BranchIdea {
 	/** Whether these ideas describe the panel after or immediately before this panel. */
 	direction: GenerationDirection;
 	createdAt: string;
+	/** Every take for this card, oldest first; the active take is mirrored in the fields above. */
+	versions: BranchIdeaVersion[];
+	versionIndex: number;
 }
 
 export type RenderStatus = 'pending' | 'done' | 'failed';
@@ -73,6 +84,10 @@ export interface Render {
 	error: string | null;
 	costUsd: number;
 	selectedPanelId: string | null;
+	/** Number of generated panel images composed into this render (1–4). */
+	panelCount: number;
+	/** Built-in layout template id chosen before generation (e.g. `wide-top-split`). */
+	layoutTemplate: string;
 	createdAt: string;
 	idea: Pick<
 		BranchIdea,
@@ -81,6 +96,7 @@ export interface Render {
 }
 
 export interface Panel {
+	layoutTemplate?: string;
 	layout?: import('./lettering.js').Layout | null;
 	id: string;
 	projectId: string;
@@ -283,6 +299,71 @@ export interface ProjectsResponse {
 	projects: ProjectSummary[];
 }
 
+export type SpendKind = 'text' | 'image';
+export type SpendOperation = 'analyze' | 'ideas' | 'render';
+export type SpendCostSource = 'provider' | 'estimated' | 'free' | 'unknown';
+
+export interface SpendSummary {
+	todayUsd: number;
+	/** `openrouter` when the key's usage_daily answered, otherwise local logged calls. */
+	source: 'openrouter' | 'local';
+	keyConfigured: boolean;
+	updatedAt: string;
+}
+
+export interface SpendProviderInfo {
+	todayUsd: number;
+	weekUsd: number;
+	monthUsd: number;
+	totalUsd: number;
+	limitUsd: number | null;
+	limitRemainingUsd: number | null;
+	creditsTotalUsd: number | null;
+	creditsUsedUsd: number | null;
+}
+
+export interface SpendBucket {
+	key: string;
+	label: string;
+	costUsd: number;
+}
+
+export interface SpendModelRow {
+	model: string;
+	kind: SpendKind;
+	costUsd: number;
+	calls: number;
+}
+
+export interface SpendEvent {
+	id: string;
+	createdAt: string;
+	kind: SpendKind;
+	operation: SpendOperation;
+	provider: string;
+	model: string;
+	costUsd: number;
+	costSource: SpendCostSource;
+	inputTokens: number;
+	outputTokens: number;
+}
+
+export interface SpendReport {
+	summary: SpendSummary;
+	provider: SpendProviderInfo | null;
+	local: {
+		todayUsd: number;
+		weekUsd: number;
+		monthUsd: number;
+		totalUsd: number;
+	};
+	hourly: SpendBucket[];
+	daily: SpendBucket[];
+	byModel: SpendModelRow[];
+	recent: SpendEvent[];
+	providerError?: string;
+}
+
 export function panelLabel(panel: Pick<Panel, 'selectedBranchLabel' | 'sourceType' | 'createdAt'>, index?: number): string {
 	if (panel.selectedBranchLabel) return panel.selectedBranchLabel;
 	if (panel.sourceType === 'upload') return 'Starting panel';
@@ -290,3 +371,4 @@ export function panelLabel(panel: Pick<Panel, 'selectedBranchLabel' | 'sourceTyp
 }
 
 export * from './lettering.js';
+export * from './layouts.js';

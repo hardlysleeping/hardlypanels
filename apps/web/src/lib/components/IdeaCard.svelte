@@ -9,12 +9,15 @@
 		idea: BranchIdea;
 		selected: boolean;
 		disabled: boolean;
+		rerolling?: boolean;
 		onToggle: (id: string) => void;
+		onReroll: (id: string) => void | Promise<void>;
+		onVersion: (id: string, index: number) => void | Promise<void>;
 		onSave: (id: string, patch: { title: string; description: string }) => Promise<void>;
 		onPreview?: (idea: BranchIdea) => void;
 	}
 
-	let { idea, selected, disabled, onToggle, onSave, onPreview }: Props = $props();
+	let { idea, selected, disabled, rerolling = false, onToggle, onReroll, onVersion, onSave, onPreview }: Props = $props();
 
 	const meta = $derived(
 		idea.branchType in BRANCH_META
@@ -22,6 +25,10 @@
 			: { label: 'Custom', blurb: 'Your direction' }
 	);
 	const isBefore = $derived(idea.direction === 'before');
+	const totalVersions = $derived(Math.max(1, idea.versions?.length ?? 1));
+	const versionIndex = $derived(Math.min(Math.max(idea.versionIndex ?? 0, 0), totalVersions - 1));
+	const canGoBack = $derived(versionIndex > 0);
+	const canGoForward = $derived(versionIndex < totalVersions - 1);
 
 	let editing = $state(false);
 	let draftTitle = $state('');
@@ -89,13 +96,65 @@
 				>{idea.branchType in BRANCH_META ? (isBefore ? 'What came before' : meta.blurb) : meta.blurb}</span
 			>
 		</div>
-		<div class="flex shrink-0 items-center gap-1">
+		<div class="flex shrink-0 items-center justify-end gap-1">
 			<span class="chip">{directionLabel(idea.direction)}</span>
+			<div
+				class="history-controls"
+				role="group"
+				aria-label={`Reroll and version history for ${meta.label} idea`}
+			>
+				<button
+					type="button"
+					class="icon-btn"
+					disabled={disabled || rerolling || !canGoBack}
+					onclick={() => void onVersion(idea.id, versionIndex - 1)}
+					aria-label="Previous version"
+					title="Previous version"
+				>
+					<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.25 5.25 8 10 12.75" /></svg>
+				</button>
+				<button
+					type="button"
+					class="icon-btn dice-btn"
+					disabled={disabled || editing || rerolling}
+					onclick={() => void onReroll(idea.id)}
+					aria-label={rerolling ? 'Rerolling idea' : 'Reroll idea'}
+					title="Reroll this idea"
+				>
+					{#if rerolling}
+						<Spinner size={14} />
+					{:else}
+						<svg viewBox="0 0 20 20" aria-hidden="true" class="dice-icon">
+							<rect x="3" y="3" width="14" height="14" rx="3" />
+							<circle cx="7" cy="7" r="1.15" />
+							<circle cx="13" cy="7" r="1.15" />
+							<circle cx="10" cy="10" r="1.15" />
+							<circle cx="7" cy="13" r="1.15" />
+							<circle cx="13" cy="13" r="1.15" />
+						</svg>
+					{/if}
+				</button>
+				<button
+					type="button"
+					class="icon-btn"
+					disabled={disabled || rerolling || !canGoForward}
+					onclick={() => void onVersion(idea.id, versionIndex + 1)}
+					aria-label="Next version"
+					title="Next version"
+				>
+					<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.25 10.75 8 6 12.75" /></svg>
+				</button>
+				{#if totalVersions > 1}
+					<span class="version-count" aria-label={`Version ${versionIndex + 1} of ${totalVersions}`}>
+						{versionIndex + 1}/{totalVersions}
+					</span>
+				{/if}
+			</div>
 			{#if !editing}
 				<button
 					type="button"
 					class="btn btn-quiet btn-sm -mr-1.5 shrink-0"
-					disabled={disabled}
+					disabled={disabled || rerolling}
 					onclick={() => void startEdit()}
 					aria-label={`Edit ${meta.label} idea`}
 				>
@@ -199,6 +258,75 @@
 		box-shadow:
 			0 0 0 1px var(--accent, var(--color-ember)),
 			0 16px 36px -26px var(--accent, var(--color-ember));
+	}
+	.history-controls {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.15rem;
+	}
+	.icon-btn {
+		display: grid;
+		height: 1.85rem;
+		width: 1.85rem;
+		place-items: center;
+		border-radius: 999px;
+		border: 1px solid transparent;
+		color: #b9b0c6;
+		background: transparent;
+		transition:
+			color 140ms ease,
+			border-color 140ms ease,
+			background-color 140ms ease;
+	}
+	.icon-btn svg:not(.dice-icon) {
+		width: 0.95rem;
+		height: 0.95rem;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.7;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+	.icon-btn:hover:not(:disabled) {
+		color: #fff4e8;
+		border-color: color-mix(in srgb, var(--color-accent, #ff9a5c) 50%, transparent);
+	}
+	.icon-btn:focus-visible {
+		outline: 2px solid var(--color-accent, #ff9a5c);
+		outline-offset: 2px;
+	}
+	.icon-btn:disabled {
+		cursor: default;
+		opacity: 0.35;
+	}
+	.dice-btn {
+		color: var(--color-accent, #ff9a5c);
+		background: color-mix(in srgb, var(--color-accent, #ff9a5c) 10%, transparent);
+		border-color: color-mix(in srgb, var(--color-accent, #ff9a5c) 28%, transparent);
+	}
+	.dice-icon {
+		width: 1.1rem;
+		height: 1.1rem;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.35;
+	}
+	.dice-icon circle {
+		fill: currentColor;
+		stroke: none;
+	}
+	.version-count {
+		margin-left: 0.15rem;
+		font-size: 0.68rem;
+		font-variant-numeric: tabular-nums;
+		line-height: 1;
+		color: #8c8398;
+	}
+	@media (pointer: coarse) {
+		.icon-btn {
+			height: 2.5rem;
+			width: 2.5rem;
+		}
 	}
 	@media (pointer: coarse) {
 		.btn {
