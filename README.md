@@ -4,6 +4,15 @@ Branching comic continuation. Upload a comic panel → a vision model reads what
 
 Mobile-first PWA (installable, dark "comic noir" UI) on SvelteKit, backed by a Hono API with SQLite and local file storage. Without API keys the whole loop works in **demo mode** (deterministic mock ideas + SVG storyboard renders).
 
+![HardlyPanels home: start a story or open one from the list](docs/screenshots/home.png)
+
+<p align="center">
+  <img src="docs/screenshots/workspace.png" width="49%" alt="Story workspace: the current panel, its scene read and branch controls">
+  <img src="docs/screenshots/reader.png" width="49%" alt="Reader: the chosen path of panels stacked in order">
+</p>
+
+The screenshots are the built app in demo mode with a throwaway story.
+
 ## Quick start
 
 ```bash
