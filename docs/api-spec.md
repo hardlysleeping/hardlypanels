@@ -1,6 +1,6 @@
 # HardlyPanels — API spec
 
-Base URL: `http://127.0.0.1:8787` in production (same origin as the web app). All request and response bodies are JSON unless noted. Errors use `{ "error": { "code": string, "message": string } }` with an appropriate 4xx/5xx status.
+Base URL: `http://127.0.0.1:8897` in production (same origin as the web app). All request and response bodies are JSON unless noted. Errors use `{ "error": { "code": string, "message": string } }` with an appropriate 4xx/5xx status.
 
 Types come from `@hardlypanels/shared`.
 

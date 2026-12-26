@@ -24,10 +24,10 @@ The screenshots are the built app in demo mode with a throwaway story.
 ```bash
 npm install
 npm run build        # shared → api → web
-npm start            # http://127.0.0.1:8787
+npm start            # http://127.0.0.1:8897
 ```
 
-Dev (API on 8787, Vite on 5183 proxying `/api` and `/files`):
+Dev (API on 8897, Vite on 5183 proxying `/api` and `/files`):
 
 ```bash
 npm run dev          # opens the app at http://localhost:5183
@@ -60,7 +60,7 @@ Environment variables (`.env` at the repo root or `apps/api/.env`) still work an
 | `LOCAL_IMAGE_MODEL` | Local image model id; empty = let the server pick its default |
 | `LOCAL_IMAGE_API_KEY` | Optional bearer key for a local image server that requires one |
 | `HARDLYPANELS_DATA_DIR` | Where SQLite + uploads/renders live (default `<repo>/data`) |
-| `PORT` / `HOST` | API bind, default `127.0.0.1:8787` |
+| `PORT` / `HOST` | API bind, default `127.0.0.1:8897` |
 
 With one OpenRouter key set, both halves switch to live; each half can be pinned to `mock` to stay in demo. The UI shows a **Demo mode** / **Live AI** chip from `GET /api/health`.
 

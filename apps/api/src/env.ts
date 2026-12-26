@@ -85,13 +85,13 @@ export function resolveConfig(env: Env = process.env): AppConfig {
 		imageProvider = openrouterApiKey ? 'openrouter' : 'mock';
 	}
 
-	const port = Number.parseInt(pick(env.PORT) || '8787', 10);
+	const port = Number.parseInt(pick(env.PORT) || '8897', 10);
 
 	return {
 		dataDir: pick(env.HARDLYPANELS_DATA_DIR) || path.join(ROOT_DIR, 'data'),
 		webDir: path.join(ROOT_DIR, 'apps', 'web', 'build'),
 		host: pick(env.HOST) || '127.0.0.1',
-		port: Number.isFinite(port) && port > 0 ? port : 8787,
+		port: Number.isFinite(port) && port > 0 ? port : 8897,
 		textProvider,
 		imageProvider,
 		textProviderOverride,
@@ -110,6 +110,6 @@ export function resolveConfig(env: Env = process.env): AppConfig {
 		localImageApiKey: pick(env.LOCAL_IMAGE_API_KEY),
 		openrouterApiKey,
 		openrouterBaseUrl: (pick(env.OPENROUTER_BASE_URL) || DEFAULT_OPENROUTER_BASE_URL).replace(/\/+$/, ''),
-		publicBaseUrl: (pick(env.PUBLIC_BASE_URL) || `http://${pick(env.HOST) || '127.0.0.1'}:${Number.isFinite(port) && port > 0 ? port : 8787}`).replace(/\/+$/, '')
+		publicBaseUrl: (pick(env.PUBLIC_BASE_URL) || `http://${pick(env.HOST) || '127.0.0.1'}:${Number.isFinite(port) && port > 0 ? port : 8897}`).replace(/\/+$/, '')
 	};
 }
