@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT_DIR = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 
 export const DEFAULT_TEXT_MODEL = 'google/gemini-2.5-flash-lite';
+export const DEFAULT_IDEAS_MODEL = 'deepseek/deepseek-v4.1-flash-1214';
 export const DEFAULT_IMAGE_MODEL = 'google/gemini-3.1-flash-lite-image';
 export const DEFAULT_OPENROUTER_BASE_URL = 'https://openrouter.ai';
 export const DEFAULT_LOCAL_TEXT_BASE_URL = 'http://127.0.0.1:1234/v1';
@@ -20,8 +21,10 @@ export interface AppConfig {
 	textProviderOverride: 'openrouter' | 'local' | 'mock' | null;
 	imageProviderOverride: 'openrouter' | 'local' | 'mock' | null;
 	textModel: string;
+	ideasModel: string;
 	imageModel: string;
 	defaultTextModel: string;
+	defaultIdeasModel: string;
 	defaultImageModel: string;
 	localTextBaseUrl: string;
 	localTextModel: string;
@@ -94,8 +97,10 @@ export function resolveConfig(env: Env = process.env): AppConfig {
 		textProviderOverride,
 		imageProviderOverride,
 		textModel: pick(env.TEXT_MODEL) || DEFAULT_TEXT_MODEL,
+		ideasModel: pick(env.IDEAS_MODEL) || DEFAULT_IDEAS_MODEL,
 		imageModel: pick(env.IMAGE_MODEL) || DEFAULT_IMAGE_MODEL,
 		defaultTextModel: DEFAULT_TEXT_MODEL,
+		defaultIdeasModel: DEFAULT_IDEAS_MODEL,
 		defaultImageModel: DEFAULT_IMAGE_MODEL,
 		localTextBaseUrl: (pick(env.LOCAL_TEXT_BASE_URL) || DEFAULT_LOCAL_TEXT_BASE_URL).replace(/\/+$/, ''),
 		localTextModel: pick(env.LOCAL_TEXT_MODEL),

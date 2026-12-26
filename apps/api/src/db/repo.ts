@@ -388,22 +388,10 @@ export class Repo {
 	 */
 	listIdeasForPanel(panelId: string): BranchIdea[] {
 		const all = this.listAllIdeasForPanel(panelId);
-		const latestCore = new Map<string, BranchIdea>();
-		const customIdeas: BranchIdea[] = [];
-		for (const idea of all) {
-			if (idea.branchType === 'custom') {
-				customIdeas.push(idea);
-			} else if ((BRANCH_TYPES as readonly string[]).includes(idea.branchType)) {
-				latestCore.set(`${idea.direction}:${idea.branchType}`, idea);
-			}
-		}
-		const core: BranchIdea[] = [];
-		for (const direction of ['after', 'before'] as const) {
-			for (const type of BRANCH_TYPES) {
-				const idea = latestCore.get(`${direction}:${type}`);
-				if (idea) core.push(idea);
-			}
-		}
+		const core = all.filter(
+			(idea) => idea.branchType !== 'custom' && (BRANCH_TYPES as readonly string[]).includes(idea.branchType)
+		);
+		const customIdeas = all.filter((idea) => idea.branchType === 'custom');
 		return [...core, ...customIdeas];
 	}
 

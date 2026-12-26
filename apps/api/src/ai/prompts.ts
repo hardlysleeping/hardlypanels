@@ -98,28 +98,21 @@ export function analysisUserPrompt(note?: string): string {
 
 export function branchSystemPrompt(direction: GenerationDirection = 'after'): string {
 	const dir: GenerationDirection = direction === 'before' ? 'before' : 'after';
-	if (dir === 'before') {
-		return [
-			'You are a comic story breaker proposing what happens in the panel immediately BEFORE the current comic panel (leading into it).',
-			'First read what is really visible in the attached current panel image, then script ONE new previous-panel beat that leads naturally into it.',
-			'Given the panel summary, the image and any continuity notes, invent exactly three clearly different, visual, renderable previous-panel ideas:',
-			'- natural: the most likely preceding beat that leads into the current panel',
-			'- drama: an emotionally heightened lead-in',
-			'- twist: a surprise, reveal or interruption that sets up the current panel',
-			'Each idea must describe ONE new panel image (action, framing, emotional beat), never a full page or dialogue scene.',
-			'Return strict JSON: {"ideas":[{"type":"natural|drama|twist","title":string,"description":string,"tone":string,"shot":string}]}',
-			'Titles max 6 words. Descriptions 1–2 sentences, visual and concrete. No markdown, no commentary.'
-		].join('\n');
-	}
+	const moment = dir === 'before' ? 'immediately BEFORE the current comic panel (leading into it)' : 'immediately AFTER the current comic panel';
+	const verb = dir === 'before' ? 'previous-panel' : 'next-panel';
 	return [
-		'You are a comic story breaker proposing what could happen in the NEXT panel of a comic.',
-		'First read what is really visible in the attached current panel image, then script the panel immediately after it.',
-		'Given the current panel summary, the image and any continuity notes, invent exactly three clearly different, visual, renderable next-panel ideas:',
-		'- natural: the most likely next beat',
-		'- drama: emotionally heightened continuation',
+		`You are a comic story breaker proposing what happens in the panel ${moment}.`,
+		'The current panel has already been read by a vision model; work from its summary and continuity notes.',
+		`Invent three clearly different, visual, renderable ${verb} ideas. Each idea must use a DIFFERENT type chosen from the list below, and different batches should vary the types so the options feel genuinely different:`,
+		'- natural: the most likely continuing beat',
+		'- drama: an emotionally heightened reaction',
 		'- twist: a surprise, reveal or interruption',
-		'Each idea must describe ONE new panel image (action, framing, emotional beat), never a full page or dialogue scene.',
-		'Return strict JSON: {"ideas":[{"type":"natural|drama|twist","title":string,"description":string,"tone":string,"shot":string}]}',
+		'- action: movement, chase or confrontation',
+		'- mystery: a clue, question or hidden detail',
+		'- comedy: a lighter beat, joke or awkward mishap',
+		'If the user has already been shown ideas, do not repeat or rephrase them.',
+		`Each idea must describe ONE new panel image (action, framing, emotional beat), never a full page or dialogue scene.`,
+		'Return strict JSON: {"ideas":[{"type":"natural|drama|twist|action|mystery|comedy","title":string,"description":string,"tone":string,"shot":string}]}',
 		'Titles max 6 words. Descriptions 1–2 sentences, visual and concrete. No markdown, no commentary.'
 	].join('\n');
 }
@@ -146,6 +139,7 @@ export function branchUserPrompt(
 		direction?: GenerationDirection;
 		history?: string[];
 		bible?: StoryBibleInput;
+		existingIdeas?: Array<{ branchType?: string; title?: string; description: string }>;
 	} = {}
 ): string {
 	const direction = opts.direction === 'before' ? 'before' : 'after';
@@ -157,6 +151,13 @@ export function branchUserPrompt(
 		lines.push('', 'Previous story beats (oldest first):');
 		for (const line of history) lines.push(`- ${line}`);
 	}
+	const existing = (opts.existingIdeas ?? []).filter((idea) => idea.description?.trim());
+	if (existing.length > 0) {
+		lines.push('', 'Already shown — do not repeat or rephrase these options:');
+		for (const idea of existing.slice(-12)) {
+			lines.push(`- [${idea.branchType ?? 'idea'}] ${idea.title?.trim() || 'Untitled'}: ${idea.description.trim()}`);
+		}
+	}
 	if (instruction) {
 		lines.push(
 			'',
@@ -165,148 +166,223 @@ export function branchUserPrompt(
 				: `User direction for the next panel: ${instruction}`
 		);
 	}
+	const types = 'natural, drama, twist, action, mystery, comedy';
 	lines.push(
 		'',
 		direction === 'before'
-			? 'Give the three previous-panel ideas (natural, drama, twist) that lead into the current panel.'
-			: 'Give the three next-panel ideas (natural, drama, twist).'
+			? existing.length > 0
+				? `Give three MORE previous-panel ideas, each using a DIFFERENT type from ${types}, and do not repeat the options already shown.`
+				: `Give three previous-panel ideas, each using a DIFFERENT type chosen from ${types}.`
+			: existing.length > 0
+				? `Give three MORE next-panel ideas, each using a DIFFERENT type from ${types}, and do not repeat the options already shown.`
+				: `Give three next-panel ideas, each using a DIFFERENT type chosen from ${types}.`
 	);
 	return lines.join('\n');
+}
+
+const DEFAULT_IDEA_ROTATION: readonly CoreBranchType[] = [
+	'natural',
+	'action',
+	'mystery',
+	'drama',
+	'twist',
+	'comedy'
+];
+
+function draftForType(
+	type: CoreBranchType,
+	summary: SceneSummary,
+	instruction: string,
+	direction: GenerationDirection,
+	variation = ''
+): IdeaDraft {
+	const lead = summary.characters[0] || 'the lead character';
+	const place = summary.setting || 'the scene';
+	const mood = (summary.emotional_state || 'tense').toLowerCase();
+	const extra = instruction ? ` (${instruction})` : '';
+	const tail = `${extra}${variation}`;
+	const dir: GenerationDirection = direction === 'before' ? 'before' : 'after';
+	const whenBefore = dir === 'before';
+	const camera = summary.camera || 'medium shot';
+
+	switch (type) {
+		case 'natural':
+			return {
+				branchType: 'natural',
+				title: whenBefore ? 'Just before this' : 'The next step forward',
+				description: whenBefore
+					? `${lead} approaches ${place} in the moment just before this panel, carrying the ${mood} beat forward${tail}.`
+					: `${lead} moves ahead in ${place}, carrying the ${mood} beat one step further${tail}.`,
+				tone: 'steady',
+				shotSuggestion: camera
+			};
+		case 'drama':
+			return {
+				branchType: 'drama',
+				title: whenBefore ? 'Tension builds before' : 'Everything sharpens',
+				description: whenBefore
+					? `A charged close-up in ${place}: ${lead}'s ${mood} reaction sharpens just before this panel, shadows closing in${tail}.`
+					: `A charged close-up in ${place}: ${lead}'s ${mood} reaction is pushed to its edge, shadows closing in${tail}.`,
+				tone: 'heightened',
+				shotSuggestion: 'close-up reaction shot'
+			};
+		case 'twist':
+			return {
+				branchType: 'twist',
+				title: whenBefore ? 'The setup before' : 'Something is off',
+				description: whenBefore
+					? `An unexpected detail in ${place} sets up the moment that leads into this panel${tail}.`
+					: `An unexpected detail in ${place} breaks the moment — a reveal that changes what ${lead} thought was happening${tail}.`,
+				tone: 'unsettling',
+				shotSuggestion: whenBefore ? 'over-the-shoulder lead-in' : 'over-the-shoulder reveal'
+			};
+		case 'action':
+			return {
+				branchType: 'action',
+				title: whenBefore ? 'The rush before' : 'Sudden movement',
+				description: whenBefore
+					? `${lead} bursts into motion in ${place}, the fast run-up that lands right before this panel${tail}.`
+					: `${lead} bursts into motion in ${place} — a sudden chase, clash or urgent escape${tail}.`,
+				tone: 'punchy',
+				shotSuggestion: 'wide dynamic action shot'
+			};
+		case 'mystery':
+			return {
+				branchType: 'mystery',
+				title: whenBefore ? 'A quiet clue before' : 'A hidden detail',
+				description: whenBefore
+					? `A subtle clue surfaces in ${place}, hinting at the moment that leads into this panel${tail}.`
+					: `A subtle clue surfaces in ${place}, raising a question about what happens next${tail}.`,
+				tone: 'curious',
+				shotSuggestion: 'insert close-up on the clue'
+			};
+		case 'comedy':
+			return {
+				branchType: 'comedy',
+				title: whenBefore ? 'Awkward beat before' : 'The awkward beat',
+				description: whenBefore
+					? `The mood turns light in ${place}: ${lead} hits an awkward mishap or dry joke just before this panel${tail}.`
+					: `The mood turns light in ${place}: ${lead} hits an awkward mishap or dry joke right after the tension${tail}.`,
+				tone: 'wry',
+				shotSuggestion: 'medium reaction shot'
+			};
+	}
+}
+
+function defaultDraftPool(
+	summary: SceneSummary,
+	instruction: string,
+	direction: GenerationDirection,
+	variation = ''
+): IdeaDraft[] {
+	return DEFAULT_IDEA_ROTATION.map((type) => draftForType(type, summary, instruction, direction, variation));
 }
 
 export function defaultIdeaDrafts(
 	summary: SceneSummary,
 	instruction?: string,
-	direction: GenerationDirection = 'after'
+	direction: GenerationDirection = 'after',
+	opts: { existingCount?: number } = {}
 ): IdeaDraft[] {
-	const lead = summary.characters[0] || 'the lead character';
-	const place = summary.setting || 'the scene';
-	const mood = (summary.emotional_state || 'tense').toLowerCase();
-	const extra = instruction ? ` (${instruction})` : '';
-	const dir: GenerationDirection = direction === 'before' ? 'before' : 'after';
-
-	if (dir === 'before') {
-		return [
-			{
-				branchType: 'natural',
-				title: 'Just before this',
-				description: `${lead} approaches ${place} in the moment leading into the previous panel, carrying the ${mood} beat toward it${extra}.`,
-				tone: 'steady',
-				shotSuggestion: summary.camera || 'medium shot'
-			},
-			{
-				branchType: 'drama',
-				title: 'Tension builds before',
-				description: `A close, charged lead-in: ${lead}'s reaction in ${place} sharpens just before the current beat, shadows closing in${extra}.`,
-				tone: 'heightened',
-				shotSuggestion: 'close-up reaction shot'
-			},
-			{
-				branchType: 'twist',
-				title: 'The setup before',
-				description: `An unexpected detail in ${place} sets up what ${lead} is about to face in the current panel${extra}.`,
-				tone: 'unsettling',
-				shotSuggestion: 'over-the-shoulder lead-in'
-			}
-		];
-	}
-
-	return [
-		{
-			branchType: 'natural',
-			title: 'The next step forward',
-			description: `${lead} moves ahead into ${place}, carrying the ${mood} beat of the previous panel one step further${extra}.`,
-			tone: 'steady',
-			shotSuggestion: summary.camera || 'medium shot'
-		},
-		{
-			branchType: 'drama',
-			title: 'Everything sharpens',
-			description: `A close, charged beat: ${lead}'s reaction to ${place} is pushed to its emotional edge, shadows closing in${extra}.`,
-			tone: 'heightened',
-			shotSuggestion: 'close-up reaction shot'
-		},
-		{
-			branchType: 'twist',
-			title: 'Something is off',
-			description: `An unexpected detail breaks the moment in ${place} — a reveal that changes what ${lead} thought was happening${extra}.`,
-			tone: 'unsettling',
-			shotSuggestion: 'over-the-shoulder reveal'
-		}
-	];
+	const existingCount = Math.max(0, opts.existingCount ?? 0);
+	const start = existingCount % DEFAULT_IDEA_ROTATION.length;
+	const round = Math.floor(existingCount / DEFAULT_IDEA_ROTATION.length);
+	const variation = round > 0 ? ` (variation ${round + 1})` : '';
+	return [0, 1, 2].map((offset) => {
+		const type = DEFAULT_IDEA_ROTATION[(start + offset) % DEFAULT_IDEA_ROTATION.length];
+		return draftForType(type, summary, instruction ?? '', direction, variation);
+	});
 }
 
 /**
- * Coerce model output into exactly three ideas (natural, drama, twist).
- * In strict mode the raw output must include all three types with non-empty
- * titles and descriptions; otherwise a friendly error is thrown instead of
- * silently substituting placeholder drafts.
+ * Coerce model output into three ideas, preserving the model's variety of types.
+ * In strict mode the raw output must include three distinct idea types from
+ * BRANCH_TYPES with non-empty, unique titles and descriptions; otherwise a
+ * friendly error is thrown instead of silently substituting placeholders.
  */
 export function normalizeIdeas(
 	raw: unknown,
 	instruction?: string,
 	fallbackSummary?: SceneSummary,
-	opts: NormalizeIdeasOptions = {}
+	opts: NormalizeIdeasOptions & { excludeDescriptions?: string[] } = {}
 ): IdeaDraft[] {
 	const direction: GenerationDirection = opts.direction === 'before' ? 'before' : 'after';
+	const summary = fallbackSummary ?? normalizeSceneSummary({});
 	const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
 	const listRaw = Array.isArray(raw) ? raw : obj && Array.isArray(obj.ideas) ? obj.ideas : [];
-	const fallback = defaultIdeaDrafts(fallbackSummary ?? normalizeSceneSummary({}), instruction, direction);
+	const exclude = new Set(
+		(opts.excludeDescriptions ?? [])
+			.map((item) => item.trim().toLowerCase())
+			.filter(Boolean)
+	);
 
-	const normalized: IdeaDraft[] = listRaw.map((item) => {
+	const candidates: IdeaDraft[] = [];
+	const seenTypes = new Set<CoreBranchType>();
+	const seenDescriptions = new Set<string>();
+	for (const item of listRaw) {
 		const it = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
 		const typeRaw = asString(it.type ?? it.branchType ?? it.branch_type).toLowerCase();
-		const branchType: BranchType = (BRANCH_TYPES as readonly string[]).includes(typeRaw) ? (typeRaw as CoreBranchType) : 'custom';
-		return {
-			branchType,
-			title: asString(it.title ?? it.name).slice(0, 60),
-			description: asString(it.description ?? it.detail).slice(0, 400),
+		if (!(BRANCH_TYPES as readonly string[]).includes(typeRaw)) continue;
+		const type = typeRaw as CoreBranchType;
+		if (seenTypes.has(type)) continue;
+		const title = asString(it.title ?? it.name).slice(0, 60);
+		const description = asString(it.description ?? it.detail).slice(0, 400);
+		if (!title || !description) continue;
+		const descriptionKey = description.toLowerCase();
+		if (exclude.has(descriptionKey) || seenDescriptions.has(descriptionKey)) continue;
+		seenTypes.add(type);
+		seenDescriptions.add(descriptionKey);
+		candidates.push({
+			branchType: type,
+			title,
+			description,
 			tone: asString(it.tone).slice(0, 40),
 			shotSuggestion: asString(it.shot ?? it.shotSuggestion ?? it.shot_suggestion).slice(0, 60)
-		};
-	});
+		});
+	}
 
 	if (opts.strict) {
-		const matches = new Map<CoreBranchType, IdeaDraft>();
-		for (const type of BRANCH_TYPES) {
-			const match = normalized.find((idea) => idea.branchType === type && idea.title.length > 0 && idea.description.length > 0);
-			if (!match) {
-				throw new Error(
-					'The idea model returned an incomplete response. It must include all three ideas (natural, drama and twist), each with a non-empty title and description. Please try again.'
-				);
-			}
-			matches.set(type, match);
-		}
-		const descriptions = BRANCH_TYPES.map((type) => matches.get(type)!.description.toLowerCase());
-		if (new Set(descriptions).size !== BRANCH_TYPES.length) {
+		if (candidates.length < 3) {
 			throw new Error(
-				'The idea model returned duplicate ideas. It must give three distinct natural, drama and twist options. Please try again.'
+				'The idea model returned an incomplete response. It must include three distinct ideas using different types (natural, drama, twist, action, mystery or comedy), each with a non-empty title and description, and without repeating options already shown. Please try again.'
 			);
 		}
-		return BRANCH_TYPES.map((type) => {
-			const match = matches.get(type)!;
-			const meta = BRANCH_META[type];
+		return candidates.slice(0, 3).map((candidate) => {
+			const meta = BRANCH_META[candidate.branchType as CoreBranchType];
 			return {
-				branchType: type,
-				title: match.title.trim(),
-				description: match.description.trim(),
-				tone: (match.tone || meta.label.toLowerCase()).trim(),
-				shotSuggestion: (match.shotSuggestion || fallbackSummary?.camera || 'medium shot').trim()
+				branchType: candidate.branchType,
+				title: candidate.title.trim(),
+				description: candidate.description.trim(),
+				tone: (candidate.tone || meta.label.toLowerCase()).trim(),
+				shotSuggestion: (candidate.shotSuggestion || summary.camera || 'medium shot').trim()
 			};
 		});
 	}
 
-	return BRANCH_TYPES.map((type, index) => {
-		const match = normalized.find((idea) => idea.branchType === type);
-		const filler = fallback[index];
-		const base = match && match.description ? match : filler;
-		const meta = BRANCH_META[type];
+	const picked = candidates.slice(0, 3);
+	if (picked.length < 3) {
+		const pool = defaultDraftPool(summary, instruction ?? '', direction);
+		for (const filler of pool) {
+			if (picked.length >= 3) break;
+			if (picked.some((idea) => idea.branchType === filler.branchType)) continue;
+			if (picked.some((idea) => idea.description.toLowerCase() === filler.description.toLowerCase())) continue;
+			picked.push(filler);
+		}
+		// Last resort if the model output left no usable types at all.
+		for (const filler of pool) {
+			if (picked.length >= 3) break;
+			if (picked.includes(filler)) continue;
+			picked.push(filler);
+		}
+	}
+	return picked.slice(0, 3).map((idea) => {
+		const meta = BRANCH_META[idea.branchType as CoreBranchType];
 		return {
-			branchType: type,
-			title: (base.title || meta.label).trim(),
-			description: (base.description || filler.description).trim(),
-			tone: (base.tone || filler.tone || meta.label.toLowerCase()).trim(),
-			shotSuggestion: (base.shotSuggestion || filler.shotSuggestion).trim()
+			branchType: idea.branchType,
+			title: (idea.title || meta.label).trim(),
+			description: idea.description.trim(),
+			tone: (idea.tone || meta.label.toLowerCase()).trim(),
+			shotSuggestion: (idea.shotSuggestion || summary.camera || 'medium shot').trim()
 		};
 	});
 }

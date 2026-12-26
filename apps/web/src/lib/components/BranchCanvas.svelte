@@ -54,6 +54,9 @@
 		natural: '#3ecf9a',
 		drama: '#ff7a45',
 		twist: '#b08cff',
+		action: '#ffd166',
+		mystery: '#4cc9f0',
+		comedy: '#ff8fb1',
 		custom: '#ff8a4c',
 		upload: '#a49db8'
 	};
@@ -62,6 +65,9 @@
 		natural: '#3ecf9a',
 		drama: '#ff7a45',
 		twist: '#b08cff',
+		action: '#ffd166',
+		mystery: '#4cc9f0',
+		comedy: '#ff8fb1',
 		custom: '#ff8a4c',
 		ember: '#ff8a4c',
 		muted: '#756e8d'
@@ -76,6 +82,9 @@
 		{ key: 'natural', label: 'Natural', color: BRANCH_COLORS.natural },
 		{ key: 'drama', label: 'Drama', color: BRANCH_COLORS.drama },
 		{ key: 'twist', label: 'Twist', color: BRANCH_COLORS.twist },
+		{ key: 'action', label: 'Action', color: BRANCH_COLORS.action },
+		{ key: 'mystery', label: 'Mystery', color: BRANCH_COLORS.mystery },
+		{ key: 'comedy', label: 'Comedy', color: BRANCH_COLORS.comedy },
 		{ key: 'custom', label: 'Custom', color: BRANCH_COLORS.custom }
 	];
 

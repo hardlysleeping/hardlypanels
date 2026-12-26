@@ -85,7 +85,8 @@ export class BranchIdeaService {
 	async generate(
 		panelId: string,
 		instruction?: string,
-		direction: GenerationDirection = 'after'
+		direction: GenerationDirection = 'after',
+		append = false
 	): Promise<{ ideas: BranchIdea[]; sceneSummary: SceneSummary }> {
 		const panel = this.repo.getPanel(panelId);
 		if (!panel) throw notFound('Panel not found');
@@ -99,15 +100,14 @@ export class BranchIdeaService {
 			throw new HttpError(502, 'text_provider_error', `Could not read the panel: ${safeErrorMessage(err)}`);
 		}
 
-		let imageDataUrl: string | undefined;
-		const isGeneratedSvg = panel.sourceType === 'generated' && panel.imageUrl.toLowerCase().endsWith('.svg');
-		if (!isGeneratedSvg) {
-			try {
-				imageDataUrl = await this.storage.toDataUrl(panel.imageUrl);
-			} catch {
-				imageDataUrl = undefined;
-			}
-		}
+		// "Show more" keeps the current options, so the new batch must avoid repeating them.
+		// A fresh generate replaces them, so it starts clean.
+		const existingIdeas = append
+			? this.repo
+					.listIdeasForPanel(panelId)
+					.filter((idea) => idea.direction === dir && idea.branchType !== 'custom')
+					.map((idea) => ({ branchType: idea.branchType, title: idea.title, description: idea.description }))
+			: [];
 		const project = this.repo.getProject(panel.projectId);
 		const bible = {
 			stylePrompt: project?.stylePrompt ?? '',
@@ -121,9 +121,9 @@ export class BranchIdeaService {
 				summary,
 				instruction: cleanInstruction,
 				direction: dir,
-				imageDataUrl,
 				history,
-				bible
+				bible,
+				existingIdeas
 			});
 		} catch (err) {
 			throw new HttpError(502, 'text_provider_error', `Could not generate ideas: ${safeErrorMessage(err)}`);
@@ -131,7 +131,7 @@ export class BranchIdeaService {
 
 		let ideasDrafts;
 		try {
-			ideasDrafts = normalizeIdeas(drafts, cleanInstruction, summary, { strict: true, direction: dir });
+			ideasDrafts = normalizeIdeas(drafts, cleanInstruction, summary, { direction: dir });
 		} catch (err) {
 			throw new HttpError(502, 'text_provider_error', `Could not generate ideas: ${safeErrorMessage(err)}`);
 		}
@@ -146,11 +146,14 @@ export class BranchIdeaService {
 			...draft
 		}));
 
-		// Keep ideas that already have renders (history) and the other direction; replace only this direction's unused suggestions.
-		this.repo.deleteUnrenderedIdeas(panelId, dir);
+		// Fresh generation replaces this direction's unused suggestions; "Show more" appends without deleting.
+		if (!append) this.repo.deleteUnrenderedIdeas(panelId, dir);
 		this.repo.insertIdeas(ideas);
 		this.repo.touchProject(panel.projectId, createdAt);
-		return { ideas, sceneSummary: summary };
+		const current = this.repo
+			.listIdeasForPanel(panelId)
+			.filter((idea) => idea.direction === dir && idea.branchType !== 'custom');
+		return { ideas: current, sceneSummary: summary };
 	}
 
 	/** Short ancestor history (oldest first) for continuity when scripting the next panel. */

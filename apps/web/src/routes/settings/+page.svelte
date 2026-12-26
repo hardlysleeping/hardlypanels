@@ -15,6 +15,7 @@
 
 	let openrouterInput = $state('');
 	let textModel = $state('');
+	let ideasModel = $state('');
 	let imageModel = $state('');
 	let localTextModel = $state('');
 	let localTextBaseUrl = $state('http://127.0.0.1:1234/v1');
@@ -30,6 +31,7 @@
 	let noticeEl: HTMLDivElement | undefined = $state();
 
 	let openrouterCatalog = $state<ModelsResponse | null>(null);
+	let ideasCatalog = $state<ModelsResponse | null>(null);
 	let imageCatalog = $state<ModelsResponse | null>(null);
 	let localTextCatalog = $state<ModelsResponse | null>(null);
 	let localImageCatalog = $state<ModelsResponse | null>(null);
@@ -59,8 +61,8 @@
 
 	const textPlace = $derived.by(() => {
 		if (!settings) return 'placeholder';
-		if (settings.providers.text === 'openrouter') return `OpenRouter · ${settings.providers.textModel}`;
-		if (settings.providers.text === 'local') return `local · ${settings.providers.textModel}`;
+		if (settings.providers.text === 'openrouter') return `OpenRouter · ${settings.providers.ideasModel}`;
+		if (settings.providers.text === 'local') return `local · ${settings.providers.ideasModel}`;
 		return 'placeholder';
 	});
 	const imagePlace = $derived.by(() => {
@@ -73,7 +75,7 @@
 	const statusText = $derived.by(() => {
 		if (!settings) return '';
 		if (textLive && imageLive) {
-			return `Ideas run via ${textPlace} and renders via ${imagePlace}. Swap either source or model at any time — changes take effect on the next request, no restart needed.`;
+			return `Vision reads each panel once (${settings.providers.textModel}), ideas come from ${settings.providers.ideasModel}, and renders via ${imagePlace}. Swap either source or model at any time — changes take effect on the next request, no restart needed.`;
 		}
 		if (!textLive && !imageLive) {
 			const wantsOpenRouter = textSource === 'openrouter' || imageSource === 'openrouter';
@@ -100,6 +102,13 @@
 				? [{ id: settings.defaults.textModel, name: settings.defaults.textModel }]
 				: []
 	);
+	const ideasOptions = $derived<ModelOption[]>(
+		ideasCatalog?.models?.length
+			? ideasCatalog.models
+			: settings
+				? [{ id: settings.defaults.ideasModel, name: settings.defaults.ideasModel }]
+				: []
+	);
 	const localTextOptions = $derived<ModelOption[]>(localTextCatalog?.models ?? []);
 	const imageOptions = $derived<ModelOption[]>(
 		imageCatalog?.models?.length
@@ -113,6 +122,7 @@
 	function apply(next: SettingsResponse): void {
 		settings = next;
 		textModel = next.textModel;
+		ideasModel = next.ideasModel;
 		imageModel = next.imageModel;
 		localTextModel = next.localTextModel;
 		localTextBaseUrl = next.localTextBaseUrl;
@@ -140,13 +150,15 @@
 	async function loadModels(): Promise<void> {
 		modelsLoading = true;
 		try {
-			const [openrouter, image, localText, localImage] = await Promise.all([
+			const [openrouter, ideas, image, localText, localImage] = await Promise.all([
 				api.getModels('openrouter'),
+				api.getModels('openrouter-ideas'),
 				api.getModels('openrouter-image'),
 				api.getModels('local-text'),
 				api.getModels('local-image')
 			]);
 			openrouterCatalog = openrouter;
+			ideasCatalog = ideas;
 			imageCatalog = image;
 			localTextCatalog = localText;
 			localImageCatalog = localImage;
@@ -239,8 +251,10 @@
 		if (localTextKeyInput.trim()) patch.localTextApiKey = localTextKeyInput.trim();
 		if (localImageKeyInput.trim()) patch.localImageApiKey = localImageKeyInput.trim();
 		const desiredText = textModel.trim();
+		const desiredIdeas = ideasModel.trim();
 		const desiredImage = imageModel.trim();
 		if (desiredText !== settings.textModel) patch.textModel = desiredText;
+		if (desiredIdeas !== settings.ideasModel) patch.ideasModel = desiredIdeas;
 		if (desiredImage !== settings.imageModel) patch.imageModel = desiredImage;
 		const desiredLocalText = localTextModel.trim();
 		if (desiredLocalText !== settings.localTextModel) patch.localTextModel = desiredLocalText;
@@ -397,7 +411,7 @@
 				<p class="eyebrow">AI connection</p>
 				<h1 class="display mt-1 text-5xl">Settings</h1>
 				<p class="mt-2 max-w-xl text-sm leading-relaxed text-muted">
-					One OpenRouter API key powers both halves — ideas and renders. Prefer local? Point either half at a local model
+					One OpenRouter API key powers vision, ideas and renders. Prefer local? Point either half at a local model
 					server, or leave it on placeholders. Keys stay on this machine in local SQLite and are never shown back in full.
 				</p>
 			</div>
@@ -409,8 +423,8 @@
 							<p class="eyebrow">One key, both halves</p>
 							<h2 id="openrouter-key-heading" class="mt-1 text-base font-semibold text-cream">OpenRouter API key</h2>
 							<p class="mt-1 max-w-lg text-xs leading-relaxed text-muted">
-								Vision models read your panels and write branch ideas; image models render the next panels. The same key
-								powers both — save it here once.
+								A vision model reads each panel once, an ideas model writes the branch options, and image models render the
+								next panels. The same key powers all of them — save it here once.
 							</p>
 						</div>
 						<span class="chip {keySet ? 'chip-ok' : 'chip-ember'}">{keySet ? 'Key saved' : 'Not set'}</span>
@@ -510,7 +524,7 @@
 							</span>
 						</div>
 						<p class="mt-1 text-xs leading-relaxed text-faint">
-							Reads your panel — characters, setting, mood — and writes Natural, Drama and Twist options.
+							Reads your panel once (characters, setting, mood), then writes varied branch options — natural, drama, twist, action, mystery or comedy — from that cached read.
 						</p>
 						<div class="seg mt-3 self-start" role="group" aria-label="Ideas source">
 							{#each sources as [value, label] (value)}
@@ -531,16 +545,27 @@
 								TEXT_PROVIDER=mock is set in the server environment, so ideas stay on placeholders.
 							</p>
 						{:else if textSource === 'openrouter'}
-							<div class="mt-4">
+							<div class="mt-4 flex flex-col gap-4">
 								<ModelPicker
 									id="text-model"
-									label="Ideas model (OpenRouter)"
+									label="Vision model (OpenRouter)"
 									bind:value={textModel}
 									defaultModel={settings.defaults.textModel}
 									models={textOptions}
 									loading={modelsLoading}
 									source={openrouterCatalog?.source}
 									warning={openrouterCatalog?.warning}
+									disabled={saving}
+								/>
+								<ModelPicker
+									id="ideas-model"
+									label="Ideas model (OpenRouter)"
+									bind:value={ideasModel}
+									defaultModel={settings.defaults.ideasModel}
+									models={ideasOptions}
+									loading={modelsLoading}
+									source={ideasCatalog?.source}
+									warning={ideasCatalog?.warning}
 									disabled={saving}
 								/>
 							</div>

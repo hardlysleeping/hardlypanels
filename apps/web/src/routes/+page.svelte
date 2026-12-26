@@ -281,7 +281,7 @@
 				: 'renders still use placeholders'}.
 			<a href="/settings" class="font-semibold text-ember underline underline-offset-2">Open Settings</a> to finish the connection.
 		{:else if health}
-			Ideas: {health.providers.text} · {health.providers.textModel} &nbsp;·&nbsp; Renders: {health.providers.image} · {health.providers.imageModel}
+			Ideas: {health.providers.text} · {health.providers.ideasModel} &nbsp;·&nbsp; Renders: {health.providers.image} · {health.providers.imageModel}
 			&nbsp;·&nbsp; <a href="/settings" class="underline underline-offset-2 hover:text-cream">Settings</a>
 		{/if}
 	</p>

@@ -105,7 +105,7 @@ test('health reports demo providers when using mocks', async () => {
 	assert.equal(res.status, 200);
 	const body = await json<HealthResponse>(res);
 	assert.equal(body.ok, true);
-	assert.deepEqual(body.providers, { text: 'mock', image: 'mock', textModel: 'mock', imageModel: 'mock', demo: true });
+	assert.deepEqual(body.providers, { text: 'mock', image: 'mock', textModel: 'mock', ideasModel: 'mock', imageModel: 'mock', demo: true });
 	assert.equal(body.version, '0.1.0');
 });
 
@@ -161,7 +161,7 @@ test('the full branching loop: upload → ideas → edit → render → select �
 	assert.equal(ideasBody.ideas.length, 3);
 	assert.deepEqual(
 		ideasBody.ideas.map((i) => i.branchType),
-		['natural', 'drama', 'twist']
+		['natural', 'action', 'mystery']
 	);
 	const [naturalIdea, dramaIdea, twistIdea] = ideasBody.ideas;
 
@@ -295,6 +295,62 @@ test('the full branching loop: upload → ideas → edit → render → select �
 	assert.ok(summary);
 	assert.equal(summary!.panelCount, 2);
 	assert.equal(summary!.currentPanel?.id, rootPanel.id);
+});
+
+test('show more appends three fresh ideas without replacing the shown options', async () => {
+	let res = await app.request('/api/projects', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ title: 'Show more story' })
+	});
+	const projectId = (await json<ProjectDetail>(res)).project.id;
+	res = await app.request(`/api/projects/${projectId}/panels/upload`, {
+		method: 'POST',
+		body: uploadForm(PNG_1X1)
+	});
+	const panelId = (await json<UploadPanelResponse>(res)).panel.id;
+
+	res = await app.request(`/api/panels/${panelId}/ideas`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: '{}'
+	});
+	assert.equal(res.status, 200);
+	const first = await json<IdeasResponse>(res);
+	assert.equal(first.ideas.length, 3);
+	assert.deepEqual(first.ideas.map((i) => i.branchType), ['natural', 'action', 'mystery']);
+
+	res = await app.request(`/api/panels/${panelId}/ideas`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ append: true })
+	});
+	assert.equal(res.status, 200);
+	const more = await json<IdeasResponse>(res);
+	assert.equal(more.ideas.length, 6);
+	assert.deepEqual(more.ideas.slice(0, 3).map((i) => i.id), first.ideas.map((i) => i.id));
+	assert.deepEqual(
+		more.ideas.map((i) => i.branchType),
+		['natural', 'action', 'mystery', 'drama', 'twist', 'comedy']
+	);
+
+	// bad append flag is rejected
+	res = await app.request(`/api/panels/${panelId}/ideas`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ append: 'yes' })
+	});
+	assert.equal(res.status, 400);
+
+	// a fresh generate replaces the unused options instead of stacking on them
+	res = await app.request(`/api/panels/${panelId}/ideas`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: '{}'
+	});
+	assert.equal(res.status, 200);
+	const fresh = await json<IdeasResponse>(res);
+	assert.equal(fresh.ideas.length, 3);
 });
 
 test('validation and not-found errors are structured JSON', async () => {
@@ -469,8 +525,10 @@ test('settings: one OpenRouter key activates ideas and renders, keys are masked,
 		assert.deepEqual(view.openrouterApiKey, { set: false, masked: '', source: 'none' });
 		assert.equal('falKey' in (view as unknown as Record<string, unknown>), false);
 		assert.equal(view.defaults.textModel, 'google/gemini-2.5-flash-lite');
+		assert.equal(view.defaults.ideasModel, 'deepseek/deepseek-v4.1-flash-1214');
 		assert.equal(view.defaults.imageModel, 'google/gemini-3.1-flash-lite-image');
 		assert.equal(view.textModel, view.defaults.textModel);
+		assert.equal(view.ideasModel, view.defaults.ideasModel);
 		assert.equal(view.imageModel, view.defaults.imageModel);
 		assert.equal(view.imageSource, 'mock');
 		assert.deepEqual(view.envLocked, { text: false, image: false });
@@ -484,7 +542,11 @@ test('settings: one OpenRouter key activates ideas and renders, keys are masked,
 		res = await localApp.request('/api/settings', {
 			method: 'PUT',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ openrouterApiKey: openrouterKey, textModel: 'acme/text-model' })
+			body: JSON.stringify({
+				openrouterApiKey: openrouterKey,
+				textModel: 'acme/text-model',
+				ideasModel: 'acme/ideas-model'
+			})
 		});
 		assert.equal(res.status, 200);
 		view = await json<SettingsResponse>(res);
@@ -492,7 +554,9 @@ test('settings: one OpenRouter key activates ideas and renders, keys are masked,
 		assert.equal(view.providers.image, 'openrouter');
 		assert.equal(view.providers.demo, false);
 		assert.equal(view.providers.textModel, 'acme/text-model');
+		assert.equal(view.providers.ideasModel, 'acme/ideas-model');
 		assert.equal(view.textModel, 'acme/text-model');
+		assert.equal(view.ideasModel, 'acme/ideas-model');
 		assert.equal(view.imageSource, 'openrouter');
 		assert.equal(view.openrouterApiKey.set, true);
 		assert.equal(view.openrouterApiKey.source, 'settings');
@@ -509,6 +573,7 @@ test('settings: one OpenRouter key activates ideas and renders, keys are masked,
 		assert.equal(health.providers.text, 'openrouter');
 		assert.equal(health.providers.image, 'openrouter');
 		assert.equal(health.providers.textModel, 'acme/text-model');
+		assert.equal(health.providers.ideasModel, 'acme/ideas-model');
 		assert.equal(health.providers.imageModel, view.defaults.imageModel);
 		assert.equal(health.providers.demo, false);
 
@@ -697,7 +762,7 @@ test('custom branch: created from a prompt or a reference image, survives regene
 	assert.equal(detail.ideas.length, 5);
 	assert.deepEqual(
 		detail.ideas.map((idea: BranchIdea) => idea.branchType),
-		['natural', 'drama', 'twist', 'custom', 'custom']
+		['natural', 'action', 'mystery', 'custom', 'custom']
 	);
 
 	// regenerating replaces unused core ideas but keeps the user's custom branches
@@ -791,6 +856,15 @@ test('models: catalog route validates provider, filters live lists, and falls ba
 		assert.ok(body.models.some((m) => m.id === body.defaultModel));
 		assert.ok(!body.models.some((m) => m.id === 'acme/text-only'));
 
+		res = await localApp.request('/api/models?provider=openrouter-ideas');
+		assert.equal(res.status, 200);
+		body = await json<ModelsResponse>(res);
+		assert.equal(body.provider, 'openrouter-ideas');
+		assert.equal(body.source, 'live');
+		assert.equal(body.defaultModel, 'deepseek/deepseek-v4.1-flash-1214');
+		assert.ok(body.models.some((m) => m.id === 'acme/text-only'));
+		assert.ok(body.models.some((m) => m.id === body.defaultModel));
+
 		res = await localApp.request('/api/models?provider=fal');
 		assert.equal(res.status, 400);
 		const badProvider = (await res.json()) as { error: { message: string } };
@@ -826,6 +900,13 @@ test('models: catalog route validates provider, filters live lists, and falls ba
 			assert.ok(typeof body.warning === 'string' && body.warning.length > 0);
 			assert.ok(body.models.length > 0);
 			assert.ok(body.models.some((m) => m.id === body.defaultModel));
+
+			res = await offlineApp.request('/api/models?provider=openrouter-ideas');
+			assert.equal(res.status, 200);
+			body = await json<ModelsResponse>(res);
+			assert.equal(body.source, 'fallback');
+			assert.equal(body.defaultModel, 'deepseek/deepseek-v4.1-flash-1214');
+			assert.ok(body.models.some((m) => m.id === 'deepseek/deepseek-v4.1-flash-1214'));
 		} finally {
 			offlineCtx.db.close();
 		}
@@ -1398,7 +1479,7 @@ test('ideas, custom ideas and renders carry direction; mock SVG labels previous 
 	assert.equal(res.status, 200);
 	const beforeIdeas = await json<IdeasResponse>(res);
 	assert.equal(beforeIdeas.ideas.length, 3);
-	assert.deepEqual(beforeIdeas.ideas.map((idea) => idea.branchType), ['natural', 'drama', 'twist']);
+	assert.deepEqual(beforeIdeas.ideas.map((idea) => idea.branchType), ['natural', 'action', 'mystery']);
 	assert.ok(beforeIdeas.ideas.every((idea) => idea.direction === 'before'));
 
 	res = await app.request(`/api/panels/${panelId}/ideas`, {
@@ -1690,9 +1771,9 @@ test('strict idea validation rejects incomplete live model output with a 502', a
 		assert.equal(res.status, 502);
 		const error = (await res.json()) as { error: { code: string; message: string } };
 		assert.equal(error.error.code, 'text_provider_error');
-		assert.match(error.error.message, /incomplete|all three ideas/i);
+		assert.match(error.error.message, /incomplete/i);
 
-		// The live branch call was grounded in the actual panel image (text first, image second).
+		// Branch ideas reuse the cached vision summary; the panel image is not sent again.
 		const ideaCall = completionCalls.find((body) => {
 			const messages = body.messages as Array<{ role: string; content: unknown }>;
 			return /story breaker/i.test(String(messages[0]?.content ?? ''));
@@ -1700,10 +1781,9 @@ test('strict idea validation rejects incomplete live model output with a 502', a
 		assert.ok(ideaCall, 'expected a branch suggestion model call');
 		const ideaMessages = ideaCall!.messages as Array<{ content: unknown }>;
 		assert.ok(/BEFORE/i.test(String(ideaMessages[0].content)));
-		const parts = ideaMessages[1].content as Array<{ type: string; image_url?: { url: string } }>;
-		assert.equal(parts[0].type, 'text');
-		assert.equal(parts[1].type, 'image_url');
-		assert.match(parts[1].image_url!.url, /^data:image\/png;base64,/);
+		assert.equal(typeof ideaMessages[1].content, 'string');
+		assert.match(String(ideaMessages[1].content), /rooftop at dusk/);
+		assert.ok(!JSON.stringify(ideaCall).includes('image_url'));
 	} finally {
 		globalThis.fetch = originalFetch;
 		await localCtx.renders.settle();
@@ -1801,12 +1881,11 @@ test('summary provenance: mock summaries are re-analyzed by a live provider; SVG
 		assert.equal(panelDetail.panel.sceneSummary?.setting, 'live rainy rooftop');
 		assert.equal(localCtx.repo.getSummarySource(panel.id), 'live:local:vision-live');
 
-		// The branch call attached the actual panel image after the text part.
+		// The branch call reused the cached summary and did not resend the image.
 		const branchMessages = ideaRequests[0].messages as Array<{ content: unknown }>;
-		const parts = branchMessages[1].content as Array<{ type: string; image_url?: { url: string } }>;
-		assert.equal(parts[0].type, 'text');
-		assert.equal(parts[1].type, 'image_url');
-		assert.match(parts[1].image_url!.url, /^data:image\/png;base64,/);
+		assert.equal(typeof branchMessages[1].content, 'string');
+		assert.match(String(branchMessages[1].content), /live rainy rooftop/);
+		assert.ok(!JSON.stringify(ideaRequests[0]).includes('image_url'));
 
 		// First live read auto-filled the untouched story bible.
 		const afterBible = await json<ProjectDetail>(await localApp.request(`/api/projects/${projectId}`));

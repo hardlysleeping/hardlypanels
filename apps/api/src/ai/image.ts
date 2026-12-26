@@ -65,6 +65,9 @@ const ACCENTS: Record<BranchType, string> = {
 	natural: '#3ecf9a',
 	drama: '#ff7a45',
 	twist: '#b08cff',
+	action: '#ffd166',
+	mystery: '#4cc9f0',
+	comedy: '#ff8fb1',
 	custom: '#ff8a4c'
 };
 

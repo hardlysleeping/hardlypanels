@@ -3,7 +3,7 @@
  * Pure data + constants: no runtime dependencies, safe in both Node and the browser.
  */
 
-export const BRANCH_TYPES = ['natural', 'drama', 'twist'] as const;
+export const BRANCH_TYPES = ['natural', 'drama', 'twist', 'action', 'mystery', 'comedy'] as const;
 export type CoreBranchType = (typeof BRANCH_TYPES)[number];
 export type BranchType = CoreBranchType | 'custom';
 
@@ -16,7 +16,10 @@ export type GenerationDirection = (typeof GENERATION_DIRECTIONS)[number];
 export const BRANCH_META: Record<CoreBranchType, { label: string; blurb: string }> = {
 	natural: { label: 'Natural', blurb: 'Most likely next beat' },
 	drama: { label: 'Drama', blurb: 'Emotion turned up' },
-	twist: { label: 'Twist', blurb: 'Surprise, reveal or interruption' }
+	twist: { label: 'Twist', blurb: 'Surprise, reveal or interruption' },
+	action: { label: 'Action', blurb: 'Movement, chase or confrontation' },
+	mystery: { label: 'Mystery', blurb: 'A clue, question or hidden detail' },
+	comedy: { label: 'Comedy', blurb: 'Light beat, joke or awkward mishap' }
 };
 
 export const CUSTOM_BRANCH_META = { label: 'Custom', blurb: 'Your prompt or reference image' } as const;
@@ -158,6 +161,7 @@ export interface ProviderInfo {
 	text: 'openrouter' | 'local' | 'mock';
 	image: 'openrouter' | 'local' | 'mock';
 	textModel: string;
+	ideasModel: string;
 	imageModel: string;
 	demo: boolean;
 }
@@ -180,6 +184,7 @@ export interface SettingsResponse {
 	providers: ProviderInfo;
 	openrouterApiKey: SecretStatus;
 	textModel: string;
+	ideasModel: string;
 	imageModel: string;
 	/** Which source the user has selected for ideas — may be `mock` until a key is saved. */
 	textSource: 'openrouter' | 'local' | 'mock';
@@ -195,6 +200,7 @@ export interface SettingsResponse {
 	localImageApiKey: SecretStatus;
 	defaults: {
 		textModel: string;
+		ideasModel: string;
 		imageModel: string;
 	};
 	/** Provider halves that an environment variable has pinned to mock. */
@@ -207,6 +213,7 @@ export interface SettingsResponse {
 export interface SettingsPatch {
 	openrouterApiKey?: string;
 	textModel?: string;
+	ideasModel?: string;
 	imageModel?: string;
 	textProvider?: 'openrouter' | 'local' | 'mock';
 	localTextBaseUrl?: string;
@@ -225,7 +232,7 @@ export interface CustomIdeaResponse {
 	idea: BranchIdea;
 }
 
-export type ModelProvider = 'openrouter' | 'openrouter-image' | 'local-text' | 'local-image';
+export type ModelProvider = 'openrouter' | 'openrouter-ideas' | 'openrouter-image' | 'local-text' | 'local-image';
 
 export interface ModelOption {
 	/** Model id as the provider expects it (e.g. `google/gemini-2.5-flash-lite`). */

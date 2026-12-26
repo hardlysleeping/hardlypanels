@@ -34,7 +34,8 @@ Environment variables (`.env` at the repo root or `apps/api/.env`) still work an
 | --- | --- |
 | `OPENROUTER_API_KEY` | Enables OpenRouter for panel analysis, branch ideas **and** panel renders (one key, both halves) |
 | `OPENROUTER_BASE_URL` | OpenRouter API root, default `https://openrouter.ai` |
-| `TEXT_MODEL` | Vision/chat model id, default `google/gemini-2.5-flash-lite` |
+| `TEXT_MODEL` | Vision model id (reads each panel once), default `google/gemini-2.5-flash-lite` |
+| `IDEAS_MODEL` | Branch-idea model id (reuses the cached panel read), default `deepseek/deepseek-v4.1-flash-1214` |
 | `IMAGE_MODEL` | Image generation/edit model id, default `google/gemini-3.1-flash-lite-image` |
 | `TEXT_PROVIDER` / `IMAGE_PROVIDER` | `mock`, `local` or `openrouter` to override auto-detection |
 | `LOCAL_TEXT_BASE_URL` | OpenAI-compatible chat server for local ideas, default `http://127.0.0.1:1234/v1` (LM Studio) |

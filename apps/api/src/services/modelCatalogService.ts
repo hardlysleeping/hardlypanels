@@ -11,6 +11,11 @@ const FALLBACK_OPENROUTER: ModelOption[] = [
 	{ id: 'meta-llama/llama-4-maverick', name: 'Meta: Llama 4 Maverick' }
 ];
 
+const FALLBACK_OPENROUTER_IDEAS: ModelOption[] = [
+	{ id: 'deepseek/deepseek-v4.1-flash-1214', name: 'DeepSeek: DeepSeek V4.1 Flash (1214)' },
+	{ id: 'deepseek/deepseek-v4.1-flash', name: 'DeepSeek: DeepSeek V4.1 Flash' }
+];
+
 const FALLBACK_OPENROUTER_IMAGE: ModelOption[] = [
 	{ id: 'google/gemini-3.1-flash-lite-image', name: 'Google: Gemini 3.1 Flash Lite Image' },
 	{ id: 'google/gemini-3.1-flash-image', name: 'Google: Gemini 3.1 Flash Image' },
@@ -75,6 +80,28 @@ function parseOpenRouter(data: unknown): ModelOption[] {
 		const outputs = Array.isArray(item.architecture?.output_modalities) ? item.architecture!.output_modalities : [];
 		// Panel analysis needs a model that can see images and reply with text/JSON.
 		if (!inputs.includes('image') || !outputs.includes('text')) continue;
+		options.push({ id: item.id, name: typeof item.name === 'string' && item.name.trim() ? item.name : item.id });
+	}
+	return options;
+}
+
+function parseOpenRouterIdeas(data: unknown): ModelOption[] {
+	const rows = (data as { data?: unknown })?.data;
+	if (!Array.isArray(rows)) return [];
+	const options: ModelOption[] = [];
+	for (const row of rows) {
+		if (!row || typeof row !== 'object') continue;
+		const item = row as {
+			id?: unknown;
+			name?: unknown;
+			architecture?: { output_modalities?: unknown };
+		};
+		if (typeof item.id !== 'string' || !item.id.trim()) continue;
+		const outputs = Array.isArray(item.architecture?.output_modalities)
+			? item.architecture!.output_modalities
+			: [];
+		// Branch ideas only need the panel summary, so any text-output model qualifies.
+		if (!outputs.includes('text')) continue;
 		options.push({ id: item.id, name: typeof item.name === 'string' && item.name.trim() ? item.name : item.id });
 	}
 	return options;
@@ -163,17 +190,21 @@ export class ModelCatalogService {
 		const defaultModel =
 			provider === 'openrouter'
 				? config.defaultTextModel
-				: provider === 'openrouter-image'
-					? config.defaultImageModel
-					: provider === 'local-text'
-						? config.localTextModel
-						: config.localImageModel;
+				: provider === 'openrouter-ideas'
+					? config.defaultIdeasModel
+					: provider === 'openrouter-image'
+						? config.defaultImageModel
+						: provider === 'local-text'
+							? config.localTextModel
+							: config.localImageModel;
 		const fallbackModels =
 			provider === 'openrouter'
 				? FALLBACK_OPENROUTER
-				: provider === 'openrouter-image'
-					? FALLBACK_OPENROUTER_IMAGE
-					: []; /* local list comes from the running server only */
+				: provider === 'openrouter-ideas'
+					? FALLBACK_OPENROUTER_IDEAS
+					: provider === 'openrouter-image'
+						? FALLBACK_OPENROUTER_IMAGE
+						: []; /* local list comes from the running server only */
 		const fallback: ModelsResponse = {
 			provider,
 			models: withDefault(fallbackModels, defaultModel),
@@ -210,7 +241,7 @@ export class ModelCatalogService {
 	): Promise<ModelsResponse> {
 		const headers: Record<string, string> = { accept: 'application/json' };
 		let url: string;
-		if (provider === 'openrouter') {
+		if (provider === 'openrouter' || provider === 'openrouter-ideas') {
 			url = `${openrouterApiBase(config)}/models`;
 		} else if (provider === 'openrouter-image') {
 			url = `${openrouterApiBase(config)}/images/models`;
@@ -230,9 +261,11 @@ export class ModelCatalogService {
 		const raw =
 			provider === 'openrouter'
 				? parseOpenRouter(parsed)
-				: provider === 'openrouter-image'
-					? parseOpenRouterImage(parsed)
-					: parseLocal(parsed);
+				: provider === 'openrouter-ideas'
+					? parseOpenRouterIdeas(parsed)
+					: provider === 'openrouter-image'
+						? parseOpenRouterImage(parsed)
+						: parseLocal(parsed);
 		const models = withDefault(raw, defaultModel);
 		return {
 			provider,

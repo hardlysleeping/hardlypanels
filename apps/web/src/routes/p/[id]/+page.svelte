@@ -50,13 +50,16 @@
 
 	type Busy = '' | 'uploading' | 'ideas' | 'render' | 'select' | 'focus' | 'custom';
 	let busy = $state<Busy>('');
+	let ideasMore = $state(false);
 	let ideaDirection = $state<GenerationDirection>('after');
 
 	const busyLabel = $derived(
 		busy === 'uploading'
 			? 'Uploading and reading the panel…'
 			: busy === 'ideas'
-				? ideaDirection === 'before'
+				? ideasMore
+					? 'Reading the panel and dreaming up more branches…'
+					: ideaDirection === 'before'
 					? 'Reading the panel and imagining what came before…'
 					: 'Reading the panel and dreaming up branches…'
 				: busy === 'render'
@@ -413,22 +416,25 @@
 
 	async function generateIdeas(
 		instruction?: string,
-		forDirection: GenerationDirection = ideaDirection
+		forDirection: GenerationDirection = ideaDirection,
+		append = false
 	): Promise<void> {
 		const panelId = currentPanel?.id;
 		if (!panelId || busy === 'ideas' || busy === 'uploading') return;
 		error = '';
 		notice = '';
+		ideasMore = append;
 		busy = 'ideas';
 		try {
 			const cleanInstruction = instruction?.trim() || undefined;
-			const res = await api.generateIdeas(panelId, cleanInstruction, forDirection);
-			await refreshAll();
+			const res = await api.generateIdeas(panelId, cleanInstruction, forDirection, append);
+			await refreshAll(append);
 			await scrollTo(ideasSection);
 		} catch (err) {
 			error = errorMessage(err);
 		} finally {
 			busy = '';
+			ideasMore = false;
 		}
 	}
 
@@ -893,7 +899,7 @@
 					<button type="button" class="btn btn-primary btn-lg btn-block mt-4" disabled={!chosenFile || busy !== ''} onclick={uploadFirstPanel}>
 						{#if busy === 'uploading'}<Spinner /> Uploading & reading…{:else}Use this panel{/if}
 					</button>
-					<p class="mt-3 text-center text-xs text-faint">You'll get three next-panel ideas in one tap.</p>
+					<p class="mt-3 text-center text-xs text-faint">You'll get three varied next-panel ideas in one tap.</p>
 				</section>
 			{:else}
 				<!-- Current panel -->
@@ -1014,15 +1020,15 @@
 								disabled={busy !== ''}
 								onclick={() => generateIdeas(direction.trim() || undefined)}
 							>
-								{#if busy === 'ideas'}Regenerating…{:else}Regenerate ideas{/if}
+								{#if busy === 'ideas' && !ideasMore}Regenerating…{:else}Regenerate ideas{/if}
 							</button>
 						</div>
 					</div>
 					<p class="mt-1.5 text-sm text-muted">
 						{#if ideaDirection === 'before'}
-							Three AI takes on what leads into this panel, plus your own <span class="font-semibold text-ember">Custom</span> branch — a prompt, a reference image, or both. Pick up to three to render.
+							AI takes on what leads into this panel — natural, action, mystery, comedy and more, with Show more for fresh angles — plus your own <span class="font-semibold text-ember">Custom</span> branch (a prompt, a reference image, or both). Pick up to three to render.
 						{:else}
-							Three AI takes plus your own <span class="font-semibold text-ember">Custom</span> branch — a prompt, a reference image, or both. Pick up to three to render.
+							AI takes on what happens next — natural, action, mystery, comedy and more, with Show more for fresh angles — plus your own <span class="font-semibold text-ember">Custom</span> branch (a prompt, a reference image, or both). Pick up to three to render.
 						{/if}
 					</p>
 					{#if busy === 'ideas' && filteredIdeas.length === 0}
@@ -1061,6 +1067,19 @@
 						{/each}
 						<CustomBranchCard disabled={busy !== ''} direction={ideaDirection} onCreate={createCustomBranch} />
 					</div>
+					{#if filteredIdeas.length > 0}
+						<div class="mt-4 flex flex-col items-center gap-1.5">
+							<button
+								type="button"
+								class="btn btn-quiet min-h-11 w-full sm:w-auto"
+								disabled={busy !== ''}
+								onclick={() => generateIdeas(direction.trim() || undefined, ideaDirection, true)}
+							>
+								{#if busy === 'ideas' && ideasMore}<Spinner /> Generating more…{:else}Show more ideas{/if}
+							</button>
+							<p class="text-xs text-faint">Not feeling these? Show more adds three fresh options without replacing them.</p>
+						</div>
+					{/if}
 					<div class="mt-4 flex flex-col items-center gap-2">
 						<p class="text-xs font-semibold text-muted" role="status" aria-live="polite">
 							{#if selectedIds.length === 0}

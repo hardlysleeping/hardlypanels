@@ -97,11 +97,17 @@ export const api = {
 	getPanel(panelId: string): Promise<PanelDetail> {
 		return request(`/api/panels/${encodeURIComponent(panelId)}`);
 	},
-	generateIdeas(panelId: string, instruction?: string, direction?: GenerationDirection): Promise<IdeasResponse> {
-		const body: { instruction?: string; direction?: GenerationDirection } = {};
+	generateIdeas(
+		panelId: string,
+		instruction?: string,
+		direction?: GenerationDirection,
+		append = false
+	): Promise<IdeasResponse> {
+		const body: { instruction?: string; direction?: GenerationDirection; append?: boolean } = {};
 		const cleanInstruction = instruction?.trim();
 		if (cleanInstruction) body.instruction = cleanInstruction;
 		if (direction) body.direction = direction;
+		if (append) body.append = true;
 		return request(`/api/panels/${encodeURIComponent(panelId)}/ideas`, jsonInit('POST', body));
 	},
 	async createCustomIdea(

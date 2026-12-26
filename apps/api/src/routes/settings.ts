@@ -28,6 +28,7 @@ export function registerSettingsRoutes(app: Hono, ctx: AppContext): void {
 		const stringFields = [
 			'openrouterApiKey',
 			'textModel',
+			'ideasModel',
 			'imageModel',
 			'textProvider',
 			'localTextBaseUrl',
@@ -62,11 +63,12 @@ export function registerSettingsRoutes(app: Hono, ctx: AppContext): void {
 		const provider = c.req.query('provider');
 		if (
 			provider !== 'openrouter' &&
+			provider !== 'openrouter-ideas' &&
 			provider !== 'openrouter-image' &&
 			provider !== 'local-text' &&
 			provider !== 'local-image'
 		) {
-			throw badRequest("provider must be 'openrouter', 'openrouter-image', 'local-text' or 'local-image'");
+			throw badRequest("provider must be 'openrouter', 'openrouter-ideas', 'openrouter-image', 'local-text' or 'local-image'");
 		}
 		const body: ModelsResponse = await ctx.models.get(provider as ModelProvider);
 		return c.json(body);

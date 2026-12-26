@@ -1,7 +1,7 @@
-import type { GenerationDirection, Render, TreePanel } from '@hardlypanels/shared';
+import type { BranchType, GenerationDirection, Render, TreePanel } from '@hardlypanels/shared';
 import { flattenTree } from './tree.js';
 
-export type StepBranch = 'natural' | 'drama' | 'twist' | 'custom' | 'upload';
+export type StepBranch = BranchType | 'upload';
 
 export interface StoryStep {
 	panel: TreePanel;
@@ -30,6 +30,9 @@ const BRANCH_LABEL: Record<Exclude<StepBranch, 'upload'>, string> = {
 	natural: 'Natural',
 	drama: 'Drama',
 	twist: 'Twist',
+	action: 'Action',
+	mystery: 'Mystery',
+	comedy: 'Comedy',
 	custom: 'Custom'
 };
 

@@ -34,9 +34,13 @@ export function registerPanelRoutes(app: Hono, ctx: AppContext): void {
 		) {
 			throw badRequest('direction must be after or before');
 		}
+		if (body.append !== undefined && typeof body.append !== 'boolean') {
+			throw badRequest('append must be true or false');
+		}
 		const instruction = typeof body.instruction === 'string' ? body.instruction : undefined;
 		const direction = body.direction === 'before' ? 'before' : 'after';
-		const result: IdeasResponse = await ctx.ideas.generate(panelId, instruction, direction);
+		const append = body.append === true;
+		const result: IdeasResponse = await ctx.ideas.generate(panelId, instruction, direction, append);
 		return c.json(result);
 	});
 

@@ -6,6 +6,7 @@ import { nowIso } from '../utils/id.js';
 
 const K_OPENROUTER = 'openrouter_api_key';
 const K_TEXT_MODEL = 'text_model';
+const K_IDEAS_MODEL = 'ideas_model';
 const K_IMAGE_MODEL = 'image_model';
 const K_TEXT_PROVIDER = 'text_provider';
 const K_LOCAL_TEXT_URL = 'local_text_url';
@@ -33,6 +34,12 @@ export function providerInfoFor(config: AppConfig): ProviderInfo {
 		textModel:
 			config.textProvider === 'openrouter'
 				? config.textModel
+				: config.textProvider === 'local'
+					? config.localTextModel || 'auto'
+					: 'mock',
+		ideasModel:
+			config.textProvider === 'openrouter'
+				? config.ideasModel
 				: config.textProvider === 'local'
 					? config.localTextModel || 'auto'
 					: 'mock',
@@ -79,6 +86,7 @@ export class SettingsService {
 		const stored = this.repo.getSettings();
 		const openrouterApiKey = (stored[K_OPENROUTER] ?? '') || this.base.openrouterApiKey;
 		const textModel = (stored[K_TEXT_MODEL] ?? '') || this.base.textModel;
+		const ideasModel = (stored[K_IDEAS_MODEL] ?? '') || this.base.ideasModel;
 		const imageModel = (stored[K_IMAGE_MODEL] ?? '') || this.base.imageModel;
 		const localTextApiKey = (stored[K_LOCAL_TEXT_KEY] ?? '') || this.base.localTextApiKey;
 		const localTextBaseUrl = ((stored[K_LOCAL_TEXT_URL] ?? '') || this.base.localTextBaseUrl).replace(/\/+$/, '');
@@ -120,6 +128,7 @@ export class SettingsService {
 			...this.base,
 			openrouterApiKey,
 			textModel,
+			ideasModel,
 			imageModel,
 			localTextBaseUrl,
 			localTextModel,
@@ -149,6 +158,7 @@ export class SettingsService {
 			providers: providerInfoFor(config),
 			openrouterApiKey: secretStatus(stored[K_OPENROUTER] ?? '', this.base.openrouterApiKey),
 			textModel: config.textModel,
+			ideasModel: config.ideasModel,
 			imageModel: config.imageModel,
 			textSource: this.selectedTextSource(stored),
 			localTextBaseUrl: config.localTextBaseUrl,
@@ -160,6 +170,7 @@ export class SettingsService {
 			localImageApiKey: secretStatus(stored[K_LOCAL_IMAGE_KEY] ?? '', this.base.localImageApiKey),
 			defaults: {
 				textModel: this.base.defaultTextModel,
+				ideasModel: this.base.defaultIdeasModel,
 				imageModel: this.base.defaultImageModel
 			},
 			envLocked: {
@@ -201,6 +212,7 @@ export class SettingsService {
 		};
 
 		saveModel(K_TEXT_MODEL, patch.textModel, 'Text model');
+		saveModel(K_IDEAS_MODEL, patch.ideasModel, 'Ideas model');
 		saveModel(K_IMAGE_MODEL, patch.imageModel, 'Image model');
 		saveModel(K_LOCAL_TEXT_MODEL, patch.localTextModel, 'Local text model');
 		saveModel(K_LOCAL_IMAGE_MODEL, patch.localImageModel, 'Local image model');

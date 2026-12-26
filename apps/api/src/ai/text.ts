@@ -18,9 +18,10 @@ export interface SuggestBranchesInput {
 	summary: SceneSummary;
 	instruction?: string;
 	direction?: GenerationDirection;
-	imageDataUrl?: string;
 	history?: string[];
 	bible?: StoryBibleInput;
+	/** Existing options offered for this panel and direction; the new batch avoids repeating them. */
+	existingIdeas?: Array<Pick<BranchIdea, 'branchType' | 'title' | 'description'>>;
 }
 
 export interface TextProvider {
@@ -91,6 +92,7 @@ export function createOpenRouterTextProvider(config: AppConfig): TextProvider {
 	return {
 		name: 'openrouter',
 		revision() {
+			// Cached panel summaries depend on the vision model only, not the ideas model.
 			return `openrouter:${config.textModel}`;
 		},
 		async analyze({ imageDataUrl, note }) {
@@ -113,26 +115,24 @@ export function createOpenRouterTextProvider(config: AppConfig): TextProvider {
 			});
 			return normalizeSceneSummary(raw);
 		},
-		async suggestBranches({ summary, instruction, direction, imageDataUrl, history, bible }) {
-			const text = branchUserPrompt(summary, instruction, { direction, history, bible });
-			const userContent = imageDataUrl
-				? [
-						{ type: 'text', text },
-						{ type: 'image_url', image_url: { url: imageDataUrl } }
-					]
-				: text;
+		async suggestBranches({ summary, instruction, direction, history, bible, existingIdeas }) {
+			const text = branchUserPrompt(summary, instruction, { direction, history, bible, existingIdeas });
 			const raw = await chatJson({
 				baseUrl: openrouterApiBase(config),
 				apiKey: config.openrouterApiKey,
-				model: config.textModel,
+				model: config.ideasModel,
 				messages: [
 					{ role: 'system', content: branchSystemPrompt(direction) },
-					{ role: 'user', content: userContent }
+					{ role: 'user', content: text }
 				],
 				temperature: 0.8,
 				maxTokens: 900
 			});
-			return normalizeIdeas(raw, instruction, summary, { strict: true, direction });
+			return normalizeIdeas(raw, instruction, summary, {
+				strict: true,
+				direction,
+				excludeDescriptions: (existingIdeas ?? []).map((idea) => idea.description)
+			});
 		}
 	};
 }
@@ -200,23 +200,21 @@ export function createLocalTextProvider(config: AppConfig): TextProvider {
 			);
 			return normalizeSceneSummary(raw);
 		},
-		async suggestBranches({ summary, instruction, direction, imageDataUrl, history, bible }) {
-			const text = branchUserPrompt(summary, instruction, { direction, history, bible });
-			const userContent = imageDataUrl
-				? [
-						{ type: 'text', text },
-						{ type: 'image_url', image_url: { url: imageDataUrl } }
-					]
-				: text;
+		async suggestBranches({ summary, instruction, direction, history, bible, existingIdeas }) {
+			const text = branchUserPrompt(summary, instruction, { direction, history, bible, existingIdeas });
 			const raw = await request(
 				[
 					{ role: 'system', content: branchSystemPrompt(direction) },
-					{ role: 'user', content: userContent }
+					{ role: 'user', content: text }
 				],
 				0.8,
 				900
 			);
-			return normalizeIdeas(raw, instruction, summary, { strict: true, direction });
+			return normalizeIdeas(raw, instruction, summary, {
+				strict: true,
+				direction,
+				excludeDescriptions: (existingIdeas ?? []).map((idea) => idea.description)
+			});
 		}
 	};
 }
@@ -240,8 +238,10 @@ export function createMockTextProvider(): TextProvider {
 				likely_story_context: direction ? `The next beat should follow the user's direction: ${direction}` : 'The story is at a turning point'
 			});
 		},
-		async suggestBranches({ summary, instruction, direction }) {
-			return defaultIdeaDrafts(summary, instruction, direction);
+		async suggestBranches({ summary, instruction, direction, existingIdeas }) {
+			return defaultIdeaDrafts(summary, instruction, direction, {
+				existingCount: existingIdeas?.length ?? 0
+			});
 		}
 	};
 }

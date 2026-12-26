@@ -18,6 +18,9 @@
 	--color-natural: #3ecf9a;
 	--color-drama: #ff7a45;
 	--color-twist: #b08cff;
+	--color-action: #ffd166;
+	--color-mystery: #4cc9f0;
+	--color-comedy: #ff8fb1;
 	--color-danger: #ff6b7a;
 }
 
@@ -395,6 +398,15 @@ textarea.field {
 }
 [data-branch='twist'] {
 	--accent: var(--color-twist);
+}
+[data-branch='action'] {
+	--accent: var(--color-action);
+}
+[data-branch='mystery'] {
+	--accent: var(--color-mystery);
+}
+[data-branch='comedy'] {
+	--accent: var(--color-comedy);
 }
 [data-branch='custom'] {
 	--accent: var(--color-ember);

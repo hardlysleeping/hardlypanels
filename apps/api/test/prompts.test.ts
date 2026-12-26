@@ -41,26 +41,30 @@ test('normalizeSceneSummary fills defaults and accepts aliases', () => {
 	assert.ok(empty.setting.length > 0);
 });
 
-test('normalizeIdeas always returns one natural, drama and twist idea in order', () => {
+test('normalizeIdeas returns three varied types from the expanded set', () => {
 	const ideas = normalizeIdeas({ ideas: [{ type: 'twist', title: 'The case is empty', description: 'She opens it.' }] }, undefined, summary);
-	assert.deepEqual(
-		ideas.map((i) => i.branchType),
-		[...BRANCH_TYPES]
-	);
-	assert.equal(ideas[2].title, 'The case is empty');
-	assert.equal(ideas[2].description, 'She opens it.');
-	assert.ok(ideas[0].description.length > 0);
+	assert.equal(ideas.length, 3);
+	assert.equal(ideas[0].branchType, 'twist');
+	assert.equal(ideas[0].title, 'The case is empty');
+	assert.equal(ideas[0].description, 'She opens it.');
+	assert.equal(new Set(ideas.map((i) => i.branchType)).size, 3);
+	assert.ok(ideas.every((i) => (BRANCH_TYPES as readonly string[]).includes(i.branchType)));
 	assert.ok(ideas[1].description.length > 0);
+	assert.ok(ideas[2].description.length > 0);
 
 	const fromGarbage = normalizeIdeas('not json', 'make it funny', summary);
 	assert.equal(fromGarbage.length, 3);
+	assert.equal(new Set(fromGarbage.map((i) => i.branchType)).size, 3);
 	assert.ok(fromGarbage.every((i) => i.description.length > 0 && i.title.length > 0));
 });
 
-test('defaultIdeaDrafts honours a user direction in the ideas', () => {
+test('defaultIdeaDrafts honours a user direction in the ideas and varies batches', () => {
 	const drafts = defaultIdeaDrafts(summary, 'make it suspenseful');
 	assert.equal(drafts.length, 3);
 	assert.ok(drafts.some((d) => /suspenseful/i.test(d.description) || /suspenseful/i.test(d.tone)));
+	const more = defaultIdeaDrafts(summary, 'make it suspenseful', 'after', { existingCount: 3 });
+	assert.equal(more.length, 3);
+	assert.ok(more.every((draft) => !drafts.some((first) => first.branchType === draft.branchType)));
 });
 
 test('buildRenderPrompt carries scene continuity, the idea and extra direction', () => {
