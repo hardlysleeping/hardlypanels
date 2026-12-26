@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { BRANCH_META, type BranchIdea, type CoreBranchType } from '@hardlypanels/shared';
 	import { errorMessage } from '#lib';
+	import { directionLabel } from '#lib/story.js';
 
 	interface Props {
 		idea: BranchIdea;
@@ -18,6 +19,7 @@
 			? BRANCH_META[idea.branchType as CoreBranchType]
 			: { label: 'Custom', blurb: 'Your direction' }
 	);
+	const isBefore = $derived(idea.direction === 'before');
 
 	let editing = $state(false);
 	let draftTitle = $state('');
@@ -43,7 +45,7 @@
 		const title = draftTitle.trim();
 		const description = draftDescription.trim();
 		if (!description) {
-			saveError = 'Describe what happens in the next panel first.';
+			saveError = isBefore ? 'Describe what happens in the previous panel first.' : 'Describe what happens in the next panel first.';
 			return;
 		}
 		saving = true;
@@ -62,14 +64,17 @@
 <article class="branch-card fade-in" data-branch={idea.branchType} data-selected={selected ? 'true' : 'false'}>
 	<div class="flex items-center justify-between gap-2 px-4 pt-4">
 		<div class="flex min-w-0 items-baseline gap-2">
-			<span class="branch-tag text-[11px] font-bold uppercase tracking-[0.12em]">{meta.label}</span>
-			<span class="truncate text-[11px] text-faint">{meta.blurb}</span>
+			<span class="branch-tag shrink-0 text-[11px] font-bold uppercase tracking-[0.12em]">{meta.label}</span>
+			<span class="truncate text-[11px] text-faint">{idea.branchType in BRANCH_META ? (isBefore ? 'What came before' : meta.blurb) : meta.blurb}</span>
 		</div>
-		{#if !editing}
-			<button class="btn btn-quiet btn-sm -mr-1.5 shrink-0" disabled={disabled} onclick={startEdit} aria-label={`Edit ${meta.label} idea`}>
-				Edit
-			</button>
-		{/if}
+		<div class="flex shrink-0 items-center gap-1">
+			<span class="chip">{directionLabel(idea.direction)}</span>
+			{#if !editing}
+				<button class="btn btn-quiet btn-sm -mr-1.5 shrink-0" disabled={disabled} onclick={startEdit} aria-label={`Edit ${meta.label} idea`}>
+					Edit
+				</button>
+			{/if}
+		</div>
 	</div>
 
 	{#if editing}
@@ -82,7 +87,9 @@
 				maxlength="80"
 				disabled={saving}
 			/>
-			<label class="text-xs font-semibold text-muted" for={`idea-desc-${idea.id}`}>What happens in the next panel</label>
+			<label class="text-xs font-semibold text-muted" for={`idea-desc-${idea.id}`}>
+				{isBefore ? 'What happens in the previous panel' : 'What happens in the next panel'}
+			</label>
 			<textarea
 				id={`idea-desc-${idea.id}`}
 				class="field !py-2.5 text-[0.95rem]"

@@ -1,4 +1,4 @@
-import type { Render, TreePanel } from '@hardlypanels/shared';
+import type { GenerationDirection, Render, TreePanel } from '@hardlypanels/shared';
 import { flattenTree } from './tree.js';
 
 export type StepBranch = 'natural' | 'drama' | 'twist' | 'custom' | 'upload';
@@ -9,6 +9,8 @@ export interface StoryStep {
 	order: number;
 	onPath: boolean;
 	branch: StepBranch;
+	/** Whether this panel was chosen as the next or previous panel of its source. */
+	direction: GenerationDirection;
 	title: string;
 	description: string;
 	tone: string;
@@ -21,6 +23,7 @@ export interface PreviewItem {
 	label: string;
 	sub?: string;
 	branch?: StepBranch;
+	direction?: GenerationDirection;
 }
 
 const BRANCH_LABEL: Record<Exclude<StepBranch, 'upload'>, string> = {
@@ -32,6 +35,11 @@ const BRANCH_LABEL: Record<Exclude<StepBranch, 'upload'>, string> = {
 
 export function branchLabel(branch: StepBranch): string {
 	return branch === 'upload' ? 'Starting panel' : BRANCH_LABEL[branch];
+}
+
+/** Friendly label for an idea/render direction; defaults legacy items to the forward flow. */
+export function directionLabel(direction: GenerationDirection | null | undefined): 'After' | 'Before' {
+	return direction === 'before' ? 'Before' : 'After';
 }
 
 /**
@@ -53,6 +61,7 @@ export function buildStorySteps(roots: TreePanel[], pathIds: string[]): StorySte
 				order,
 				onPath: onPath.has(node.id),
 				branch: 'upload' as const,
+				direction: 'after' as const,
 				title: 'Starting panel',
 				description: node.userNote || node.sceneSummary?.likely_story_context || '',
 				tone: '',
@@ -68,6 +77,7 @@ export function buildStorySteps(roots: TreePanel[], pathIds: string[]): StorySte
 			order,
 			onPath: onPath.has(node.id),
 			branch,
+			direction: idea?.direction ?? ('after' as const),
 			title: idea?.title || node.selectedBranchLabel || 'Branch',
 			description: idea?.description || '',
 			tone: idea?.tone || '',
@@ -81,8 +91,9 @@ export function previewItemsFromSteps(steps: StoryStep[]): PreviewItem[] {
 	return steps.map((step, index) => ({
 		src: step.panel.imageUrl,
 		alt: `Panel ${index + 1}: ${step.title}`,
-		label: `${index + 1} / ${steps.length} · ${branchLabel(step.branch)}`,
+		label: `${index + 1} / ${steps.length} · ${branchLabel(step.branch)}${step.direction === 'before' ? ' · Before' : ''}`,
 		sub: step.branch === 'upload' ? 'Uploaded starting panel' : step.title,
-		branch: step.branch
+		branch: step.branch,
+		direction: step.direction
 	}));
 }

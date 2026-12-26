@@ -1,5 +1,11 @@
 import { Hono } from 'hono';
-import { MAX_UPLOAD_BYTES, MAX_CUSTOM_PROMPT_CHARS, UPLOAD_MIME_TYPES, type CustomIdeaResponse } from '@hardlypanels/shared';
+import {
+	MAX_UPLOAD_BYTES,
+	MAX_CUSTOM_PROMPT_CHARS,
+	UPLOAD_MIME_TYPES,
+	type CustomIdeaResponse,
+	type GenerationDirection
+} from '@hardlypanels/shared';
 import { badRequest } from '../utils/errors.js';
 import type { AppContext } from '../context.js';
 import type { UpdateIdeaPatch } from '../services/branchIdeaService.js';
@@ -39,12 +45,19 @@ export function registerIdeaRoutes(app: Hono, ctx: AppContext): void {
 		const contentType = c.req.header('content-type') ?? '';
 		let prompt: string | undefined;
 		let title: string | undefined;
+		let direction: GenerationDirection = 'after';
 		let reference: { data: Buffer; ext: string } | undefined;
 
 		if (contentType.includes('multipart/form-data')) {
 			const body = await c.req.parseBody();
 			if (typeof body.prompt === 'string') prompt = body.prompt;
 			if (typeof body.title === 'string') title = body.title;
+			if (body.direction !== undefined) {
+				if (body.direction !== 'after' && body.direction !== 'before') {
+					throw badRequest('direction must be after or before');
+				}
+				direction = body.direction;
+			}
 			const file = body.reference;
 			if (file && typeof file === 'object' && 'arrayBuffer' in file && typeof file.type === 'string') {
 				if (!(UPLOAD_MIME_TYPES as readonly string[]).includes(file.type)) {
@@ -70,8 +83,12 @@ export function registerIdeaRoutes(app: Hono, ctx: AppContext): void {
 						const body = parsed as Record<string, unknown>;
 						if (body.prompt !== undefined && typeof body.prompt !== 'string') throw badRequest('prompt must be text');
 						if (body.title !== undefined && typeof body.title !== 'string') throw badRequest('title must be text');
+						if (body.direction !== undefined && body.direction !== 'after' && body.direction !== 'before') {
+							throw badRequest('direction must be after or before');
+						}
 						if (typeof body.prompt === 'string') prompt = body.prompt;
 						if (typeof body.title === 'string') title = body.title;
+						if (body.direction === 'before') direction = 'before';
 					}
 				} catch (err) {
 					if (err && typeof err === 'object' && 'status' in err) throw err;
@@ -83,7 +100,7 @@ export function registerIdeaRoutes(app: Hono, ctx: AppContext): void {
 		if (typeof prompt === 'string' && prompt.trim().length > MAX_CUSTOM_PROMPT_CHARS) {
 			throw badRequest(`Custom prompt is limited to ${MAX_CUSTOM_PROMPT_CHARS} characters`);
 		}
-		const idea = await ctx.ideas.createCustom(panelId, { prompt, title, reference });
+		const idea = await ctx.ideas.createCustom(panelId, { prompt, title, reference, direction });
 		const response: CustomIdeaResponse = { idea };
 		return c.json(response, 201);
 	});

@@ -41,6 +41,7 @@
 						<div class="flex flex-1 flex-col gap-1.5 px-3 pb-3 pt-2.5">
 							<div class="flex items-center gap-1.5">
 								<span class="branch-tag text-[10px] font-bold uppercase tracking-[0.12em]">{branchLabel(step.branch)}</span>
+								{#if step.direction === 'before'}<span class="chip shrink-0">Before</span>{/if}
 								{#if step.onPath && !current}<span class="chip chip-ok ml-auto">In story</span>{/if}
 							</div>
 							<p class="line-clamp-2 text-[0.84rem] font-semibold leading-snug text-cream">{step.title}</p>

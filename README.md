@@ -1,6 +1,6 @@
 # HardlyPanels
 
-Branching comic continuation. Upload a comic panel → get three ways the next panel could go (**Natural**, **Drama**, **Twist**) plus your own **Custom** branch (written prompt and/or reference image) → render the branches you like → pick one and continue.
+Branching comic continuation. Upload a comic panel → a vision model reads what is actually in the panel and scripts three ways the story could go (**Natural**, **Drama**, **Twist**) plus your own **Custom** branch (written prompt and/or reference image) → render the branches you like → pick one and continue. Branches fork in both directions: you can generate the panel *after* the current panel or the panel *immediately before* it, and fork either way from any panel in the story. A **Story continuity** bible (art style + cast descriptions) keeps characters and look consistent from panel to panel, and stories can be built as single panels or as **vertical strips** (webtoon) whose panels stack seamlessly and can be stitched into one downloadable PNG.
 
 Mobile-first PWA (installable, dark "comic noir" UI) on SvelteKit, backed by a Hono API with SQLite and local file storage. Without API keys the whole loop works in **demo mode** (deterministic mock ideas + SVG storyboard renders).
 
@@ -21,7 +21,7 @@ npm run dev          # opens the app at http://localhost:5183
 Tests and checks:
 
 ```bash
-npm test             # shared build → 14 API tests (node:test + tsx) → svelte-check
+npm test             # shared build → API tests (node:test + tsx) → svelte-check
 ```
 
 ## Live AI mode
@@ -61,21 +61,26 @@ The production API serves the built web app (`apps/web/build`) from the same ori
 
 ## How the loop works
 
-1. `POST /api/projects` creates a story.
-2. `POST /api/projects/:id/panels/upload` stores the panel (PNG/JPEG/WebP/GIF ≤ 12 MB), analyzes it with the vision/text model (failure is tolerated and retried on demand), and makes it the current panel.
-3. `POST /api/panels/:id/ideas` (optional `instruction`) returns exactly three core ideas: natural, drama, twist. Unrendered core ideas are replaced on regenerate; ideas that already have renders stay, and user-authored **custom** branches are never deleted by regeneration.
-4. A custom 4th branch is added with `POST /api/panels/:id/ideas/custom`: a prompt, a reference image, or both. Custom ideas are persisted as `branchType: 'custom'` with an optional `referenceImageUrl` that is passed as a second `image_urls` entry to the image model.
+1. `POST /api/projects` creates a story. `PATCH /api/projects/:id` edits its title, **format** (`panel` or vertical-strip `webtoon`) and **Story continuity** bible (locked art style `stylePrompt` + `cast` descriptions). On the first live vision read the bible auto-fills from the panel's own style and characters if still empty; your edits always win afterwards.
+2. `POST /api/projects/:id/panels/upload` stores the panel (PNG/JPEG/WebP/GIF ≤ 12 MB), analyzes it with the vision model (failure is tolerated and retried on demand), and makes it the current panel. Summary provenance is tracked (`mock`, `derived`, `live:<revision>`): a placeholder summary is never trusted once a live model is configured — raster panels are re-read from the actual image, while generated SVG demo panels derive their summary from the parent and the chosen idea.
+3. `POST /api/panels/:id/ideas` (optional `instruction`, `direction: 'after' | 'before'`) sends the actual panel image to the vision model, which first reads what is really visible and then scripts exactly three concrete ideas for the panel immediately **after** or immediately **before** the current one: natural, drama, twist. Unrendered core ideas for that direction are replaced on regenerate; ideas that already have renders stay, and user-authored **custom** branches are never deleted by regeneration. A live model reply that is missing a core branch fails loudly instead of being filled with placeholder text.
+4. A custom 4th branch is added with `POST /api/panels/:id/ideas/custom` (`direction` optional): a prompt, a reference image, or both. Custom ideas are persisted as `branchType: 'custom'` with an optional `referenceImageUrl` that is passed as a second `image_urls` entry to the image model.
 5. Ideas can be edited inline (`PATCH /api/ideas/:id`), then selected for render.
-6. `POST /api/panels/:id/render` with `ideaIds` creates pending renders and processes them in the background. The prompt is built from the scene summary + the idea (+ the custom reference when present); clients poll `GET /api/panels/:id` until renders are `done` or `failed`.
-7. `POST /api/renders/:id/select` makes a finished render canon: creates a child panel linked by `parent_panel_id` and `parent_render_id`, and points the project's current panel at it. Re-selecting the same render is idempotent.
-8. `POST /api/renders/:id/rerender` (optional `prompt` override) tries again or renders from a rewritten prompt. `POST /api/projects/:id/current` jumps back to any earlier panel to branch differently.
-9. `GET /api/projects/:id/tree` returns the whole branch tree plus the breadcrumb for the current panel; the workspace's **Decision timeline** and the scroll-through **Reader** (`/p/<id>/read`) render that same path, and every image opens a full-size lightbox (fit, 100–300% zoom, keyboard navigation).
+6. `POST /api/panels/:id/render` with `ideaIds` creates pending renders and processes them in the background. The prompt is built from the scene summary + the idea + direction + the project's continuity bible and format (+ the custom reference when present); clients poll `GET /api/panels/:id` until renders are `done` or `failed`. Vertical-strip renders ask for a tall portrait webtoon panel designed to stack seamlessly with the reference.
+7. `POST /api/renders/:id/select` makes a finished render canon:
+   - **after** idea: creates the next panel (`parent_panel_id`, `parent_render_id`) and adds a canonical edge from the source panel to it; the project's current panel points at the new panel.
+   - **before** idea: creates the previous panel `B` and splices it into the canonical chain between the old parent `A` and the current panel `P` (`A → B → P`); the old `A → P` edge becomes a non-canonical alternate fork and is kept. Current panel points at `B`.
+   Re-selecting the same render is idempotent.
+8. `POST /api/renders/:id/rerender` (optional `prompt` override) tries again or renders from a rewritten prompt. `POST /api/projects/:id/current` jumps to any panel to fork differently.
+9. `GET /api/projects/:id/tree` returns the whole branch tree, canonical breadcrumb, and every `links` edge (canonical + alternate forks). The workspace shows a pan/zoom **Story canvas** (horizontal branching board; the indented list stays under "List view"), the **Decision timeline** and the scroll-through **Reader** (`/p/<id>/read`). In vertical-strip format the reader stacks the chosen path seamlessly and can download the stitched strip as one PNG. Every image opens a full-size lightbox (fit, 100–300% zoom, keyboard navigation).
 
 ## Limitations (deliberate for this build)
 
 - **Storage is local disk.** Uploads and renders live in `<dataDir>/{uploads,renders}` and are served at `/files/*` with a locked-down CSP. There is no cloud object storage adapter yet (the `LocalStorage` class is the boundary to swap).
 - **SQLite is a single local file** via Node's built-in `node:sqlite`. Single-process; no multi-user auth or sync.
-- **fal receives the source panel (and a custom branch's reference image, if any) as base64 data URLs** in `image_urls`, and the generated image is downloaded and saved locally. Demo renders are SVG placeholders (1024×1024 storyboard cards, including a reference inset for custom branches), not raster art.
+- **fal receives the source panel (and a custom branch's reference image, if any) as base64 data URLs** in `image_urls`, and the generated image is downloaded and saved locally. Demo renders are SVG placeholders (1024×1024 panel storyboard cards, 720×1280 for vertical strips, including a reference inset for custom branches), not raster art.
 - **Generated demo panels have no raster content for a vision model**, so their scene summary is derived from the parent panel and the chosen idea instead of being re-analyzed.
+- **The story bible is text conditioning**, not trained character LoRAs or masks: consistency comes from repeating the locked style/cast description in every vision and render prompt.
+- **Stitching is done in the browser** from the saved panel images; very tall strips are scaled down to stay within canvas limits.
 - **PWA service worker caches the app shell only** (`/`, manifest, icon, `/_app/*`); `/api` and `/files` always hit the network.
 - **No image cropping/editing UI.** Rerender uses the prompt you give it; there is no mask/inpaint tool.

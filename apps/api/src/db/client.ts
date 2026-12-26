@@ -8,6 +8,9 @@ const SCHEMA = `
 CREATE TABLE IF NOT EXISTS projects (
 	id TEXT PRIMARY KEY,
 	title TEXT NOT NULL,
+	format TEXT NOT NULL DEFAULT 'panel',
+	style_prompt TEXT NOT NULL DEFAULT '',
+	cast_json TEXT NOT NULL DEFAULT '[]',
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
@@ -19,6 +22,7 @@ CREATE TABLE IF NOT EXISTS panels (
 	image_url TEXT NOT NULL,
 	source_type TEXT NOT NULL CHECK (source_type IN ('upload', 'generated')),
 	scene_summary TEXT NULL,
+	summary_source TEXT NULL,
 	user_note TEXT NULL,
 	selected_branch_label TEXT NULL,
 	created_at TEXT NOT NULL
@@ -32,6 +36,7 @@ CREATE TABLE IF NOT EXISTS branch_ideas (
 	shot_suggestion TEXT NOT NULL DEFAULT '',
 	tone TEXT NOT NULL DEFAULT '',
 	reference_image_url TEXT NULL,
+	direction TEXT NOT NULL DEFAULT 'after',
 	created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS renders (
@@ -46,6 +51,16 @@ CREATE TABLE IF NOT EXISTS renders (
 	selected_panel_id TEXT NULL,
 	created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS panel_edges (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+	from_panel_id TEXT NOT NULL REFERENCES panels(id) ON DELETE CASCADE,
+	to_panel_id TEXT NOT NULL REFERENCES panels(id) ON DELETE CASCADE,
+	canonical INTEGER NOT NULL DEFAULT 1 CHECK (canonical IN (0, 1)),
+	branch_type TEXT NULL,
+	created_at TEXT NOT NULL,
+	UNIQUE(from_panel_id, to_panel_id)
+);
 CREATE TABLE IF NOT EXISTS project_state (
 	project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
 	current_panel_id TEXT NULL
@@ -58,6 +73,9 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE INDEX IF NOT EXISTS idx_panels_project ON panels(project_id);
 CREATE INDEX IF NOT EXISTS idx_ideas_panel ON branch_ideas(panel_id);
 CREATE INDEX IF NOT EXISTS idx_renders_panel ON renders(panel_id);
+CREATE INDEX IF NOT EXISTS idx_edges_project ON panel_edges(project_id);
+CREATE INDEX IF NOT EXISTS idx_edges_from ON panel_edges(from_panel_id);
+CREATE INDEX IF NOT EXISTS idx_edges_to ON panel_edges(to_panel_id);
 `;
 
 function ensureColumn(db: Db, table: string, column: string, ddl: string): void {
@@ -75,5 +93,28 @@ export function openDb(dataDir: string): Db {
 	db.exec(SCHEMA);
 	// Lightweight migrations for databases created before these columns existed.
 	ensureColumn(db, 'branch_ideas', 'reference_image_url', 'reference_image_url TEXT NULL');
+	ensureColumn(db, 'projects', 'format', "format TEXT NOT NULL DEFAULT 'panel'");
+	ensureColumn(db, 'projects', 'style_prompt', "style_prompt TEXT NOT NULL DEFAULT ''");
+	ensureColumn(db, 'projects', 'cast_json', "cast_json TEXT NOT NULL DEFAULT '[]'");
+	ensureColumn(db, 'panels', 'summary_source', 'summary_source TEXT NULL');
+	ensureColumn(db, 'branch_ideas', 'direction', "direction TEXT NOT NULL DEFAULT 'after'");
+	backfillEdges(db);
 	return db;
+}
+
+/** Backfill parent links into the edges table deterministically (one edge per child panel). */
+function backfillEdges(db: Db): void {
+	db.exec(`
+INSERT OR IGNORE INTO panel_edges (id, project_id, from_panel_id, to_panel_id, canonical, branch_type, created_at)
+SELECT
+	'edge_' || p.id,
+	p.project_id,
+	p.parent_panel_id,
+	p.id,
+	1,
+	(SELECT i.branch_type FROM renders r JOIN branch_ideas i ON i.id = r.branch_idea_id WHERE r.id = p.parent_render_id),
+	p.created_at
+FROM panels p
+WHERE p.parent_panel_id IS NOT NULL
+`);
 }

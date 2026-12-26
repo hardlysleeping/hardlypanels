@@ -6,14 +6,17 @@
 		MAX_UPLOAD_BYTES,
 		UPLOAD_MIME_TYPES,
 		type BranchIdea,
+		type GenerationDirection,
 		type HealthResponse,
 		type PanelDetail,
 		type ProjectDetail,
 		type ProjectTree,
-		type Render
+		type Render,
+		type StoryFormat
 	} from '@hardlypanels/shared';
 	import { api, branchLabel, buildStorySteps, errorMessage, previewItemsFromSteps, type PreviewItem, type StepBranch } from '#lib';
 	import BrandMark from '#lib/components/BrandMark.svelte';
+	import BranchCanvas from '#lib/components/BranchCanvas.svelte';
 	import BranchTree from '#lib/components/BranchTree.svelte';
 	import CustomBranchCard from '#lib/components/CustomBranchCard.svelte';
 	import DecisionTimeline from '#lib/components/DecisionTimeline.svelte';
@@ -37,12 +40,15 @@
 
 	type Busy = '' | 'uploading' | 'ideas' | 'render' | 'select' | 'focus' | 'custom';
 	let busy = $state<Busy>('');
+	let ideaDirection = $state<GenerationDirection>('after');
 
 	const busyLabel = $derived(
 		busy === 'uploading'
 			? 'Uploading and reading the panel…'
 			: busy === 'ideas'
-				? 'Reading the panel and dreaming up branches…'
+				? ideaDirection === 'before'
+					? 'Reading the panel and imagining what came before…'
+					: 'Reading the panel and dreaming up branches…'
 				: busy === 'render'
 					? 'Starting the render…'
 					: busy === 'select'
@@ -70,11 +76,41 @@
 	let ideasSection = $state<HTMLElement | undefined>(undefined);
 	let rendersSection = $state<HTMLElement | undefined>(undefined);
 
+	// Story continuity (project bible)
+	let storyOpen = $state(false);
+	let storyFormat = $state<StoryFormat>('panel');
+	let storyStyle = $state('');
+	let storyCast = $state('');
+	let storySaving = $state(false);
+	let storyError = $state('');
+	let storySyncedKey = '';
+
 	const currentPanel = $derived(project?.currentPanel ?? null);
 	const ideas = $derived(detail?.ideas ?? []);
+	const filteredIdeas = $derived(ideas.filter((idea) => (idea.direction ?? 'after') === ideaDirection));
 	const renders = $derived(detail?.renders ?? []);
 	const selectedIds = $derived(Object.keys(selected).filter((id) => selected[id]));
 	const pendingRenders = $derived(renders.some((r) => r.status === 'pending'));
+	const renderDirection = $derived.by<GenerationDirection | 'mixed'>(() => {
+		if (renders.length === 0) return 'after';
+		const directions = new Set(renders.map((r) => r.idea?.direction ?? 'after'));
+		if (directions.size > 1) return 'mixed';
+		return directions.has('before') ? 'before' : 'after';
+	});
+	const renderHeading = $derived(
+		renderDirection === 'before'
+			? 'Rendered previous panels'
+			: renderDirection === 'after'
+				? 'Rendered next panels'
+				: 'Rendered branch panels'
+	);
+	const renderProgressLabel = $derived(
+		renderDirection === 'before'
+			? 'Rendering previous panels'
+			: renderDirection === 'after'
+				? 'Rendering next panels'
+				: 'Rendering panels'
+	);
 	const breadcrumb = $derived(tree?.breadcrumb ?? []);
 	const crumbs = $derived(
 		breadcrumb.map((crumb) => ({ ...crumb, active: crumb.id === project?.currentPanelId }))
@@ -196,6 +232,24 @@
 		void init();
 	});
 
+	// Keep the continuity editor in step with the saved project, without clobbering unsaved edits.
+	$effect(() => {
+		const p = project?.project;
+		if (!p) return;
+		const savedCast = p.cast.join('\n');
+		const key = `${p.id}:${p.updatedAt}:${p.format}:${p.stylePrompt}:${savedCast}`;
+		if (key === storySyncedKey) return;
+		const sameProject = storySyncedKey.startsWith(`${p.id}:`);
+		const dirty =
+			sameProject && (storyFormat !== p.format || storyStyle !== p.stylePrompt || storyCast !== savedCast);
+		storySyncedKey = key;
+		if (dirty) return;
+		storyFormat = p.format;
+		storyStyle = p.stylePrompt;
+		storyCast = savedCast;
+		storyError = '';
+	});
+
 	// Poll while any render for the current panel is pending.
 	let hadPending = false;
 	$effect(() => {
@@ -287,7 +341,18 @@
 
 	// ---- branching loop -----------------------------------------------------
 
-	async function generateIdeas(instruction?: string): Promise<void> {
+	function setIdeaDirection(next: GenerationDirection): void {
+		if (next === ideaDirection || busy === 'ideas') return;
+		ideaDirection = next;
+		selected = {};
+		notice = '';
+		error = '';
+	}
+
+	async function generateIdeas(
+		instruction?: string,
+		forDirection: GenerationDirection = ideaDirection
+	): Promise<void> {
 		const panelId = currentPanel?.id;
 		if (!panelId || busy === 'ideas' || busy === 'uploading') return;
 		error = '';
@@ -295,13 +360,43 @@
 		busy = 'ideas';
 		try {
 			const cleanInstruction = instruction?.trim() || undefined;
-			const res = await api.generateIdeas(panelId, cleanInstruction);
+			const res = await api.generateIdeas(panelId, cleanInstruction, forDirection);
 			await refreshAll();
 			await scrollTo(ideasSection);
 		} catch (err) {
 			error = errorMessage(err);
 		} finally {
 			busy = '';
+		}
+	}
+
+	async function saveStory(): Promise<void> {
+		if (storySaving || busy) return;
+		storyError = '';
+		storySaving = true;
+		try {
+			const cast = storyCast
+				.split('\n')
+				.map((line) => line.trim())
+				.filter(Boolean);
+			const updated = await api.updateProject(projectId, {
+				format: storyFormat,
+				stylePrompt: storyStyle.trim(),
+				cast
+			});
+			project = updated;
+			const savedCast = updated.project.cast.join('\n');
+			storySyncedKey = `${updated.project.id}:${updated.project.updatedAt}:${updated.project.format}:${updated.project.stylePrompt}:${savedCast}`;
+			storyFormat = updated.project.format;
+			storyStyle = updated.project.stylePrompt;
+			storyCast = savedCast;
+			error = '';
+			notice = 'Story continuity saved. New renders will follow this style and cast.';
+			void refreshTree();
+		} catch (err) {
+			storyError = errorMessage(err);
+		} finally {
+			storySaving = false;
 		}
 	}
 
@@ -318,7 +413,12 @@
 		selected = { ...selected, [id]: enabling };
 	}
 
-	async function createCustomBranch(input: { prompt: string; title: string; reference: File | null }): Promise<void> {
+	async function createCustomBranch(input: {
+		prompt: string;
+		title: string;
+		reference: File | null;
+		direction: GenerationDirection;
+	}): Promise<void> {
 		const panelId = currentPanel?.id;
 		if (!panelId || busy) throw new Error('Hold on — still working on the last action.');
 		error = '';
@@ -375,14 +475,25 @@
 		if (busy) throw new Error('Hold on — still working on the last action.');
 		error = '';
 		notice = '';
+		const dir: GenerationDirection = render.idea?.direction ?? 'after';
 		busy = 'select';
 		try {
 			await api.selectRender(render.id);
 			await refreshAll();
 			busy = '';
 			window.scrollTo({ top: 0, behavior: 'smooth' });
+			if (dir === 'before') {
+				// Choosing a previous panel splices it into the chain; don't generate ideas on top of it.
+				notice =
+					'Previous panel created and placed before the current one. The canonical story chain now leads into it.';
+				return;
+			}
 			// Keep the loop moving: suggest the next three branches for the chosen panel.
-			await generateIdeas();
+			if (ideaDirection !== 'after') {
+				ideaDirection = 'after';
+				selected = {};
+			}
+			await generateIdeas(undefined, 'after');
 		} catch (err) {
 			busy = '';
 			throw err instanceof Error ? err : new Error(errorMessage(err));
@@ -442,6 +553,35 @@
 	<title>{project?.project.title ?? 'Story'} · HardlyPanels</title>
 </svelte:head>
 
+{#snippet directionSwitch(label: string)}
+	<div class="inline-flex items-center rounded-full border border-line bg-ink-2 p-0.5" role="group" aria-label={label}>
+		<button
+			type="button"
+			class="rounded-full px-3 py-1 text-xs font-semibold transition {ideaDirection === 'after'
+				? 'bg-ember text-ink'
+				: 'text-muted hover:text-cream'}"
+			aria-pressed={ideaDirection === 'after'}
+			title="Panels that continue after this one"
+			disabled={busy !== ''}
+			onclick={() => setIdeaDirection('after')}
+		>
+			After
+		</button>
+		<button
+			type="button"
+			class="rounded-full px-3 py-1 text-xs font-semibold transition {ideaDirection === 'before'
+				? 'bg-ember text-ink'
+				: 'text-muted hover:text-cream'}"
+			aria-pressed={ideaDirection === 'before'}
+			title="Panels that lead into this one"
+			disabled={busy !== ''}
+			onclick={() => setIdeaDirection('before')}
+		>
+			Before
+		</button>
+	</div>
+{/snippet}
+
 <div class="min-h-dvh">
 	<header class="sticky top-0 z-20 border-b border-line-soft/80 bg-ink/85 backdrop-blur-md">
 		<div class="mx-auto flex max-w-4xl items-center gap-3 px-4 py-3 sm:px-6">
@@ -490,6 +630,9 @@
 					<p class="text-[11px] font-bold uppercase tracking-[0.16em] text-faint">Story</p>
 					<h1 class="truncate text-2xl font-semibold tracking-tight text-cream">{project.project.title}</h1>
 				</div>
+				{#if project.project.format === 'webtoon'}
+					<span class="chip chip-ember mt-1 shrink-0">Vertical strip</span>
+				{/if}
 			</div>
 
 			{#if crumbs.length > 1}
@@ -534,6 +677,78 @@
 					<button class="shrink-0 font-semibold underline underline-offset-2" onclick={() => (notice = '')}>Dismiss</button>
 				</div>
 			{/if}
+
+			<!-- Story continuity -->
+			<details class="card mb-4 overflow-hidden" bind:open={storyOpen}>
+				<summary class="flex cursor-pointer list-none flex-wrap items-center gap-2 px-4 py-3 [&::-webkit-details-marker]:hidden">
+					<span class="text-sm font-semibold text-cream">Story continuity</span>
+					<span class="chip">{project.project.format === 'webtoon' ? 'Vertical strip' : 'Panel'}</span>
+					<span class="ml-auto text-xs text-faint">{storyOpen ? 'Hide' : 'Style & cast'}</span>
+				</summary>
+				<div class="border-t border-line-soft px-4 pb-4 pt-3.5">
+					<p class="text-xs leading-relaxed text-faint">
+						Style and cast guide every render. Leave either empty and vision analysis fills it from your first panel's image.
+					</p>
+					<div class="mt-3">
+						<span class="text-xs font-semibold text-muted">Format</span>
+						<div class="mt-1.5 inline-flex items-center rounded-full border border-line bg-ink-2 p-0.5" role="group" aria-label="Story format">
+							<button
+								type="button"
+								class="rounded-full px-3 py-1 text-xs font-semibold transition {storyFormat === 'panel'
+									? 'bg-ember text-ink'
+									: 'text-muted hover:text-cream'}"
+								aria-pressed={storyFormat === 'panel'}
+								disabled={storySaving || busy !== ''}
+								onclick={() => (storyFormat = 'panel')}
+							>
+								Panel
+							</button>
+							<button
+								type="button"
+								class="rounded-full px-3 py-1 text-xs font-semibold transition {storyFormat === 'webtoon'
+									? 'bg-ember text-ink'
+									: 'text-muted hover:text-cream'}"
+								aria-pressed={storyFormat === 'webtoon'}
+								disabled={storySaving || busy !== ''}
+								onclick={() => (storyFormat = 'webtoon')}
+							>
+								Vertical strip
+							</button>
+						</div>
+						<p class="mt-1.5 text-xs text-faint">Vertical strip renders tall webtoon panels that stack seamlessly in the reader.</p>
+					</div>
+					<label class="mt-3 block text-xs font-semibold text-muted" for="story-style">Style prompt</label>
+					<textarea
+						id="story-style"
+						class="field mt-1.5 !py-2.5 text-[0.92rem]"
+						rows="3"
+						maxlength="1200"
+						placeholder="e.g. 1980s hand-inked comic, heavy shadows, muted teal and rust palette"
+						bind:value={storyStyle}
+						disabled={storySaving || busy !== ''}
+					></textarea>
+					<label class="mt-3 block text-xs font-semibold text-muted" for="story-cast">
+						Cast <span class="font-normal text-faint">· one character per line</span>
+					</label>
+					<textarea
+						id="story-cast"
+						class="field mt-1.5 !py-2.5 text-[0.92rem]"
+						rows="4"
+						placeholder="e.g. Mara — mid-20s, shoulder-length black hair, scar over left brow, olive field jacket"
+						bind:value={storyCast}
+						disabled={storySaving || busy !== ''}
+					></textarea>
+					<p class="mt-1.5 text-xs text-faint">Auto-fills from vision analysis when left empty · up to 12 characters.</p>
+					{#if storyError}
+						<p class="mt-2 text-xs text-danger" role="alert">{storyError}</p>
+					{/if}
+					<div class="mt-3 flex items-center justify-end">
+						<button class="btn btn-sm btn-primary" disabled={storySaving || busy !== ''} onclick={() => void saveStory()}>
+							{#if storySaving}<Spinner size={12} /> Saving…{:else}Save continuity{/if}
+						</button>
+					</div>
+				</div>
+			</details>
 
 			{#if !currentPanel}
 				<!-- Empty project: the first upload -->
@@ -615,8 +830,14 @@
 
 				<!-- Primary action + optional direction -->
 				<section class="card mt-4 p-4">
+					<div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+						<span class="text-xs font-semibold text-muted">Branch direction</span>
+						{@render directionSwitch('Branch direction')}
+					</div>
 					<button class="btn btn-primary btn-lg btn-block" disabled={busy !== ''} onclick={() => generateIdeas(direction.trim() || undefined)}>
-						{#if busy === 'ideas'}<Spinner /> Reading & brainstorming…{:else}Generate next options{/if}
+						{#if busy === 'ideas'}<Spinner /> Reading & brainstorming…{:else}
+							{ideaDirection === 'before' ? 'Generate previous options' : 'Generate next options'}
+						{/if}
 					</button>
 					<div class="mt-3 flex justify-center">
 						<button class="btn btn-quiet btn-sm" aria-expanded={showDirection} onclick={() => (showDirection = !showDirection)}>
@@ -625,11 +846,15 @@
 					</div>
 					{#if showDirection}
 						<div class="fade-in mt-1">
-							<label class="sr-only" for="direction-input">Direction for the next panel</label>
+							<label class="sr-only" for="direction-input">
+								{ideaDirection === 'before' ? 'Direction for the previous panel' : 'Direction for the next panel'}
+							</label>
 							<input
 								id="direction-input"
 								class="field"
-								placeholder="e.g. make it suspenseful · same setting · close-up reaction · romantic"
+								placeholder={ideaDirection === 'before'
+									? 'e.g. tension right before · same setting · she holds the letter · quiet dread'
+									: 'e.g. make it suspenseful · same setting · close-up reaction · romantic'}
 								maxlength="300"
 								bind:value={direction}
 								disabled={busy === 'ideas'}
@@ -641,20 +866,27 @@
 
 				<!-- Branch ideas sheet -->
 				<section class="mt-8 scroll-mt-20" bind:this={ideasSection} id="ideas">
-					<div class="flex items-end justify-between gap-3">
-						<h2 class="section-title">Next-panel ideas</h2>
-						<button
-							class="btn btn-quiet btn-sm shrink-0"
-							disabled={busy !== ''}
-							onclick={() => generateIdeas(direction.trim() || undefined)}
-						>
-							{#if busy === 'ideas'}Regenerating…{:else}Regenerate ideas{/if}
-						</button>
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<h2 class="section-title">{ideaDirection === 'before' ? 'Previous-panel ideas' : 'Next-panel ideas'}</h2>
+						<div class="flex flex-wrap items-center gap-2">
+							{@render directionSwitch('Idea direction')}
+							<button
+								class="btn btn-quiet btn-sm shrink-0"
+								disabled={busy !== ''}
+								onclick={() => generateIdeas(direction.trim() || undefined)}
+							>
+								{#if busy === 'ideas'}Regenerating…{:else}Regenerate ideas{/if}
+							</button>
+						</div>
 					</div>
 					<p class="mt-1.5 text-sm text-muted">
-						Three AI takes plus your own <span class="font-semibold text-ember">Custom</span> branch — a prompt, a reference image, or both. Pick up to three to render.
+						{#if ideaDirection === 'before'}
+							Three AI takes on what leads into this panel, plus your own <span class="font-semibold text-ember">Custom</span> branch — a prompt, a reference image, or both. Pick up to three to render.
+						{:else}
+							Three AI takes plus your own <span class="font-semibold text-ember">Custom</span> branch — a prompt, a reference image, or both. Pick up to three to render.
+						{/if}
 					</p>
-					{#if busy === 'ideas' && ideas.length === 0}
+					{#if busy === 'ideas' && filteredIdeas.length === 0}
 						<div class="mt-3 grid gap-3 md:grid-cols-2" aria-hidden="true">
 							{#each [1, 2, 3] as n (n)}
 								<div class="branch-card">
@@ -667,9 +899,17 @@
 								</div>
 							{/each}
 						</div>
+					{:else if filteredIdeas.length === 0}
+						<p class="mt-3 rounded-xl border border-dashed border-line bg-ink-2/50 px-4 py-5 text-center text-sm text-faint">
+							{#if ideaDirection === 'before'}
+								No previous-panel ideas yet. Generate previous options or add a custom branch below.
+							{:else}
+								No next-panel ideas yet. Generate next options or add a custom branch below.
+							{/if}
+						</p>
 					{/if}
 					<div class="mt-3 grid gap-3 md:grid-cols-2">
-						{#each ideas as idea (idea.id)}
+						{#each filteredIdeas as idea (idea.id)}
 							<IdeaCard
 								{idea}
 								selected={!!selected[idea.id]}
@@ -679,7 +919,7 @@
 								onPreview={openIdeaPreview}
 							/>
 						{/each}
-						<CustomBranchCard disabled={busy !== ''} onCreate={createCustomBranch} />
+						<CustomBranchCard disabled={busy !== ''} direction={ideaDirection} onCreate={createCustomBranch} />
 					</div>
 					<div class="mt-4 flex flex-col items-center gap-2">
 						<button
@@ -703,7 +943,7 @@
 				{#if renders.length > 0}
 					<section class="mt-8 scroll-mt-20" bind:this={rendersSection} id="renders">
 						<div class="flex items-end justify-between gap-3">
-							<h2 class="section-title">Rendered next panels</h2>
+							<h2 class="section-title">{renderHeading}</h2>
 							{#if pendingRenders}
 								<span class="chip chip-ember"><Spinner size={11} /> rendering</span>
 							{/if}
@@ -711,7 +951,7 @@
 						<p class="mt-1.5 text-sm text-muted">Tap an image to preview it full size. Choose one to make it canon and continue from it.</p>
 						{#if pendingRenders}
 							<div class="mt-3">
-								<ProgressStrip label="Rendering next panels" thin />
+								<ProgressStrip label={renderProgressLabel} thin />
 							</div>
 						{/if}
 						<div class="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -753,22 +993,34 @@
 				</section>
 			{/if}
 
-			<!-- Branch history -->
+			<!-- Story canvas -->
 			{#if tree && tree.roots.length > 0}
 				<section class="mt-10">
 					<hr class="rule mb-6" />
-					<h2 class="section-title">Branch history</h2>
+					<h2 class="section-title">Story canvas</h2>
 					<p class="mt-1.5 text-sm text-muted">
-						Every chosen panel stays here. Tap an earlier one to go back and take a different turn.
+						Every chosen panel stays in the story map — including panels inserted before or after. Tap an earlier one to go back and take a different turn.
 					</p>
 					<div class="mt-3">
-						<BranchTree
+						<BranchCanvas
 							roots={tree.roots}
+							links={tree.links ?? []}
 							currentPanelId={project.currentPanelId}
 							disabled={busy !== ''}
 							onFocus={focusPanel}
 						/>
 					</div>
+					<details class="mt-4">
+						<summary class="cursor-pointer text-xs font-semibold text-muted transition hover:text-cream">List view</summary>
+						<div class="mt-3">
+							<BranchTree
+								roots={tree.roots}
+								currentPanelId={project.currentPanelId}
+								disabled={busy !== ''}
+								onFocus={focusPanel}
+							/>
+						</div>
+					</details>
 				</section>
 			{/if}
 		{/if}

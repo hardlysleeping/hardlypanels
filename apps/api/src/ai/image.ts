@@ -1,4 +1,4 @@
-import { branchMeta, type BranchType } from '@hardlypanels/shared';
+import { branchMeta, type BranchType, type GenerationDirection, type StoryFormat } from '@hardlypanels/shared';
 import { safeErrorMessage } from '../utils/errors.js';
 import type { AppConfig } from '../env.js';
 
@@ -7,12 +7,18 @@ export interface ImageEditInput {
 	prompt: string;
 	/** Optional second image used as the basis for a custom branch. */
 	referenceDataUrl?: string;
+	/** Output format; webtoon emits a tall vertical panel. */
+	format?: StoryFormat;
+	/** Whether the new panel is before or after the source panel. */
+	direction?: GenerationDirection;
 	meta?: {
 		title?: string;
 		description?: string;
 		branchType?: BranchType;
 		tone?: string;
 		shotSuggestion?: string;
+		format?: StoryFormat;
+		direction?: GenerationDirection;
 	};
 }
 
@@ -67,31 +73,57 @@ export function renderMockPanelSvg(input: ImageEditInput): string {
 	const branch: BranchType =
 		input.meta?.branchType && input.meta.branchType in ACCENTS ? input.meta.branchType : 'natural';
 	const accent = ACCENTS[branch];
-	const label = `${branchMeta(branch).label.toUpperCase()} · NEXT PANEL`;
-	const title = (input.meta?.title || 'Next panel').slice(0, 46);
+	const direction: GenerationDirection =
+		input.direction === 'before' || input.meta?.direction === 'before' ? 'before' : 'after';
+	const format: StoryFormat = input.format === 'webtoon' || input.meta?.format === 'webtoon' ? 'webtoon' : 'panel';
+	const directionLabel = direction === 'before' ? 'PREVIOUS PANEL' : 'NEXT PANEL';
+	const label = `${branchMeta(branch).label.toUpperCase()} · ${directionLabel}`;
+	const title = (input.meta?.title || (direction === 'before' ? 'Previous panel' : 'Next panel')).slice(0, 46);
 	const description = (input.meta?.description || input.prompt).slice(0, 260);
-	const descLines = wrapText(description, 54, 3)
-		.map((line, i) => `<text x="76" y="${910 + i * 42}" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="31" fill="#c9c3d6">${escapeXml(line)}</text>`)
+	const reference = input.referenceDataUrl ?? '';
+
+	const tall = format === 'webtoon';
+	const width = tall ? 720 : 1024;
+	const height = tall ? 1280 : 1024;
+	const frame = tall
+		? { x: 24, y: 24, w: 672, h: 800, rx: 20 }
+		: { x: 36, y: 36, w: 952, h: 716, rx: 26 };
+	const ref = tall
+		? { x: 364, y: 536, w: 300, h: 228, rx: 16 }
+		: { x: 648, y: 492, w: 316, h: 240, rx: 18 };
+	const badge = tall ? { x: 44, y: 44, h: 44, fs: 17, pad: 20 } : { x: 64, y: 64, h: 54, fs: 21, pad: 26 };
+	const titleY = tall ? 916 : 820;
+	const titleSize = tall ? 50 : 56;
+	const descY = tall ? 980 : 910;
+	const descChars = tall ? 38 : 54;
+	const descSize = tall ? 29 : 31;
+	const descStep = tall ? 40 : 42;
+	const footerY = tall ? 1254 : 996;
+	const accentBar = tall
+		? `<rect x="24" y="804" width="332" height="8" fill="${accent}"/>`
+		: `<rect x="36" y="716" width="472" height="8" fill="${accent}"/>`;
+	const descLines = wrapText(description, descChars, 3)
+		.map((line, i) => `<text x="${tall ? 44 : 76}" y="${descY + i * descStep}" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="${descSize}" fill="#c9c3d6">${escapeXml(line)}</text>`)
 		.join('');
 	const titleText = escapeXml(title);
-	const badgeWidth = Math.max(250, label.length * 15 + 48);
-	const reference = input.referenceDataUrl ?? '';
+	const badgeWidth = Math.max(tall ? 210 : 250, label.length * (tall ? 12 : 15) + badge.pad * 2);
+	const badgeTextY = badge.y + Math.round(badge.h * 0.68);
 	const referenceBlock = reference
 		? `<g clip-path="url(#refclip)">
-		<image href="${escapeXml(reference)}" x="648" y="492" width="316" height="240" preserveAspectRatio="xMidYMid slice"/>
-		<rect x="648" y="492" width="316" height="240" fill="url(#shade)"/>
+		<image href="${escapeXml(reference)}" x="${ref.x}" y="${ref.y}" width="${ref.w}" height="${ref.h}" preserveAspectRatio="xMidYMid slice"/>
+		<rect x="${ref.x}" y="${ref.y}" width="${ref.w}" height="${ref.h}" fill="url(#shade)"/>
 	</g>
-	<rect x="648" y="492" width="316" height="240" rx="18" fill="none" stroke="${accent}" stroke-width="4"/>
-	<g transform="translate(664 506)">
+	<rect x="${ref.x}" y="${ref.y}" width="${ref.w}" height="${ref.h}" rx="${ref.rx}" fill="none" stroke="${accent}" stroke-width="4"/>
+	<g transform="translate(${ref.x + 16} ${ref.y + 14})">
 		<rect width="126" height="36" rx="18" fill="${accent}"/>
 		<text x="16" y="24" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-weight="700" font-size="16" letter-spacing="1.2" fill="#0f0d16">REFERENCE</text>
 	</g>`
 		: '';
 
-	return `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+	return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
 	<defs>
-		<clipPath id="frame"><rect x="36" y="36" width="952" height="716" rx="26"/></clipPath>
-		<clipPath id="refclip"><rect x="648" y="492" width="316" height="240" rx="18"/></clipPath>
+		<clipPath id="frame"><rect x="${frame.x}" y="${frame.y}" width="${frame.w}" height="${frame.h}" rx="${frame.rx}"/></clipPath>
+		<clipPath id="refclip"><rect x="${ref.x}" y="${ref.y}" width="${ref.w}" height="${ref.h}" rx="${ref.rx}"/></clipPath>
 		<linearGradient id="shade" x1="0" y1="0" x2="0" y2="1">
 			<stop offset="0" stop-color="#000000" stop-opacity="0"/>
 			<stop offset="1" stop-color="#000000" stop-opacity="0.78"/>
@@ -100,22 +132,22 @@ export function renderMockPanelSvg(input: ImageEditInput): string {
 			<circle cx="4" cy="4" r="2.2" fill="#ffffff" fill-opacity="0.09"/>
 		</pattern>
 	</defs>
-	<rect width="1024" height="1024" fill="#0f0d16"/>
+	<rect width="${width}" height="${height}" fill="#0f0d16"/>
 	<g clip-path="url(#frame)">
-		<image href="${escapeXml(input.sourceDataUrl)}" x="36" y="36" width="952" height="716" preserveAspectRatio="xMidYMid slice"/>
-		<rect x="36" y="36" width="952" height="716" fill="url(#shade)"/>
-		<rect x="36" y="36" width="952" height="716" fill="url(#dots)"/>
+		<image href="${escapeXml(input.sourceDataUrl)}" x="${frame.x}" y="${frame.y}" width="${frame.w}" height="${frame.h}" preserveAspectRatio="xMidYMid slice"/>
+		<rect x="${frame.x}" y="${frame.y}" width="${frame.w}" height="${frame.h}" fill="url(#shade)"/>
+		<rect x="${frame.x}" y="${frame.y}" width="${frame.w}" height="${frame.h}" fill="url(#dots)"/>
 	</g>
 	${referenceBlock}
-	<rect x="36" y="36" width="952" height="716" rx="26" fill="none" stroke="#f4efe6" stroke-opacity="0.22" stroke-width="3"/>
-	<g transform="translate(64 64)">
-		<rect width="${badgeWidth}" height="54" rx="27" fill="${accent}"/>
-		<text x="26" y="36" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-weight="700" font-size="21" letter-spacing="1.5" fill="#0f0d16">${escapeXml(label)}</text>
+	<rect x="${frame.x}" y="${frame.y}" width="${frame.w}" height="${frame.h}" rx="${frame.rx}" fill="none" stroke="#f4efe6" stroke-opacity="0.22" stroke-width="3"/>
+	<g transform="translate(${badge.x} ${badge.y})">
+		<rect width="${badgeWidth}" height="${badge.h}" rx="${Math.round(badge.h / 2)}" fill="${accent}"/>
+		<text x="${badge.pad}" y="${badgeTextY - badge.y}" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-weight="700" font-size="${badge.fs}" letter-spacing="1.5" fill="#0f0d16">${escapeXml(label)}</text>
 	</g>
-	<rect x="36" y="716" width="472" height="8" fill="${accent}"/>
-	<text x="74" y="820" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-weight="800" font-size="56" fill="#f4efe6">${titleText}</text>
+	${accentBar}
+	<text x="${tall ? 44 : 74}" y="${titleY}" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-weight="800" font-size="${titleSize}" fill="#f4efe6">${titleText}</text>
 	${descLines}
-	<text x="76" y="996" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="19" fill="#7d7692" letter-spacing="1">DEMO RENDER · source panel preserved, no image model called</text>
+	<text x="${tall ? 44 : 76}" y="${footerY}" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="${tall ? 17 : 19}" fill="#7d7692" letter-spacing="1">DEMO RENDER · source panel preserved, no image model called</text>
 </svg>`;
 }
 

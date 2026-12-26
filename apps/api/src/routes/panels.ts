@@ -27,8 +27,16 @@ export function registerPanelRoutes(app: Hono, ctx: AppContext): void {
 		if (body.instruction !== undefined && typeof body.instruction !== 'string') {
 			throw badRequest('instruction must be text');
 		}
+		if (
+			body.direction !== undefined &&
+			body.direction !== 'after' &&
+			body.direction !== 'before'
+		) {
+			throw badRequest('direction must be after or before');
+		}
 		const instruction = typeof body.instruction === 'string' ? body.instruction : undefined;
-		const result: IdeasResponse = await ctx.ideas.generate(panelId, instruction);
+		const direction = body.direction === 'before' ? 'before' : 'after';
+		const result: IdeasResponse = await ctx.ideas.generate(panelId, instruction, direction);
 		return c.json(result);
 	});
 

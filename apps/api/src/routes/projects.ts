@@ -1,11 +1,14 @@
 import { Hono } from 'hono';
 import {
 	MAX_UPLOAD_BYTES,
+	STORY_FORMATS,
 	UPLOAD_MIME_TYPES,
 	type Panel,
 	type ProjectDetail,
+	type ProjectPatch,
 	type ProjectsResponse,
 	type SceneSummary,
+	type StoryFormat,
 	type UploadPanelResponse
 } from '@hardlypanels/shared';
 import { badRequest, notFound, safeErrorMessage } from '../utils/errors.js';
@@ -49,7 +52,15 @@ export function registerProjectRoutes(app: Hono, ctx: AppContext): void {
 		const rawTitle = typeof body.title === 'string' ? body.title.trim() : '';
 		const title = (rawTitle || 'Untitled story').slice(0, 80);
 		const now = nowIso();
-		const project = ctx.repo.createProject({ id: newId('project'), title, createdAt: now, updatedAt: now });
+		const project = ctx.repo.createProject({
+			id: newId('project'),
+			title,
+			createdAt: now,
+			updatedAt: now,
+			format: 'panel',
+			stylePrompt: '',
+			cast: []
+		});
 		const detail: ProjectDetail = { project, currentPanel: null, currentPanelId: null };
 		return c.json(detail, 201);
 	});
@@ -61,6 +72,60 @@ export function registerProjectRoutes(app: Hono, ctx: AppContext): void {
 
 	app.get('/api/projects/:id', (c) => {
 		const project = ctx.repo.getProject(c.req.param('id'));
+		if (!project) throw notFound('Project not found');
+		const currentPanelId = ctx.repo.getCurrentPanelId(project.id);
+		const currentPanel = currentPanelId ? ctx.repo.getPanel(currentPanelId) : null;
+		const detail: ProjectDetail = { project, currentPanel, currentPanelId };
+		return c.json(detail);
+	});
+
+	app.patch('/api/projects/:id', async (c) => {
+		const projectId = c.req.param('id');
+		const existing = ctx.repo.getProject(projectId);
+		if (!existing) throw notFound('Project not found');
+		const body = await readJson(c);
+		const patch: ProjectPatch = {};
+
+		if (body.title !== undefined) {
+			if (typeof body.title !== 'string') throw badRequest('title must be text');
+			const title = body.title.trim();
+			if (!title) throw badRequest('title cannot be empty');
+			if (title.length > 80) throw badRequest('title is limited to 80 characters');
+			patch.title = title;
+		}
+		if (body.format !== undefined) {
+			if (typeof body.format !== 'string' || !(STORY_FORMATS as readonly string[]).includes(body.format)) {
+				throw badRequest('format must be panel or webtoon');
+			}
+			patch.format = body.format as StoryFormat;
+		}
+		if (body.stylePrompt !== undefined) {
+			if (typeof body.stylePrompt !== 'string') throw badRequest('stylePrompt must be text');
+			const stylePrompt = body.stylePrompt.trim();
+			if (stylePrompt.length > 1200) throw badRequest('stylePrompt is limited to 1200 characters');
+			patch.stylePrompt = stylePrompt;
+		}
+		if (body.cast !== undefined) {
+			if (!Array.isArray(body.cast)) throw badRequest('cast must be a list of strings');
+			if (body.cast.length > 12) throw badRequest('cast is limited to 12 entries');
+			const cast: string[] = [];
+			for (const entry of body.cast) {
+				if (typeof entry !== 'string') throw badRequest('cast entries must be text');
+				const trimmed = entry.trim();
+				if (!trimmed) throw badRequest('cast entries cannot be empty');
+				if (trimmed.length > 240) throw badRequest('each cast entry is limited to 240 characters');
+				cast.push(trimmed);
+			}
+			patch.cast = cast;
+		}
+
+		const project =
+			patch.title !== undefined ||
+			patch.format !== undefined ||
+			patch.stylePrompt !== undefined ||
+			patch.cast !== undefined
+				? ctx.repo.updateProject(projectId, patch, nowIso())
+				: existing;
 		if (!project) throw notFound('Project not found');
 		const currentPanelId = ctx.repo.getCurrentPanelId(project.id);
 		const currentPanel = currentPanelId ? ctx.repo.getPanel(currentPanelId) : null;
@@ -106,9 +171,12 @@ export function registerProjectRoutes(app: Hono, ctx: AppContext): void {
 		const saved = await ctx.storage.save(buffer, 'uploads', panelId, EXT_BY_MIME[mime] ?? 'png');
 
 		let summary: SceneSummary | null = null;
+		let summarySource: string | null = null;
 		let analysisError: string | undefined;
 		try {
-			summary = await ctx.analysis.analyzeImage(saved.url, note ?? undefined);
+			const analyzed = await ctx.analysis.analyzeImage(saved.url, note ?? undefined);
+			summary = analyzed.summary;
+			summarySource = analyzed.source;
 		} catch (err) {
 			analysisError = safeErrorMessage(err);
 		}
@@ -126,7 +194,8 @@ export function registerProjectRoutes(app: Hono, ctx: AppContext): void {
 			selectedBranchLabel: null,
 			createdAt
 		};
-		ctx.repo.insertPanel(panel);
+		ctx.repo.insertPanel(panel, summary ? summarySource : null);
+		if (summary && summarySource) ctx.analysis.autoFillBible(project.id, summary, summarySource);
 		if (!ctx.repo.getCurrentPanelId(project.id)) ctx.repo.setCurrentPanel(project.id, panel.id);
 		ctx.repo.touchProject(project.id, createdAt);
 

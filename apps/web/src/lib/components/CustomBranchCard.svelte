@@ -1,14 +1,26 @@
 <script lang="ts">
-	import { MAX_CUSTOM_PROMPT_CHARS, MAX_UPLOAD_BYTES, UPLOAD_MIME_TYPES } from '@hardlypanels/shared';
+	import {
+		MAX_CUSTOM_PROMPT_CHARS,
+		MAX_UPLOAD_BYTES,
+		UPLOAD_MIME_TYPES,
+		type GenerationDirection
+	} from '@hardlypanels/shared';
 	import { errorMessage } from '#lib';
+	import { directionLabel } from '#lib/story.js';
 	import Spinner from './Spinner.svelte';
 
 	interface Props {
 		disabled: boolean;
-		onCreate: (input: { prompt: string; title: string; reference: File | null }) => Promise<void>;
+		direction?: GenerationDirection;
+		onCreate: (input: {
+			prompt: string;
+			title: string;
+			reference: File | null;
+			direction: GenerationDirection;
+		}) => Promise<void>;
 	}
 
-	let { disabled, onCreate }: Props = $props();
+	let { disabled, direction = 'after', onCreate }: Props = $props();
 
 	let prompt = $state('');
 	let title = $state('');
@@ -60,7 +72,7 @@
 		creating = true;
 		localError = '';
 		try {
-			await onCreate({ prompt: prompt.trim(), title: title.trim(), reference });
+			await onCreate({ prompt: prompt.trim(), title: title.trim(), reference, direction });
 			prompt = '';
 			title = '';
 			clearReference();
@@ -76,18 +88,23 @@
 	<div class="flex items-center justify-between gap-2 px-4 pt-4">
 		<div class="flex min-w-0 items-baseline gap-2">
 			<span class="branch-tag text-[11px] font-bold uppercase tracking-[0.12em]">Custom</span>
-			<span class="truncate text-[11px] text-faint">Your prompt or reference image</span>
+			<span class="truncate text-[11px] text-faint">{direction === 'before' ? 'A panel leading into this one' : 'Your prompt or reference image'}</span>
 		</div>
+		<span class="chip shrink-0">{directionLabel(direction)}</span>
 	</div>
 
 	<form class="flex flex-1 flex-col gap-2.5 px-4 pb-4 pt-2" onsubmit={submit}>
-		<label class="text-xs font-semibold text-muted" for="custom-prompt">What happens next?</label>
+		<label class="text-xs font-semibold text-muted" for="custom-prompt">
+			{direction === 'before' ? 'What happens just before?' : 'What happens next?'}
+		</label>
 		<textarea
 			id="custom-prompt"
 			class="field !py-2.5 text-[0.92rem]"
 			rows="3"
 			maxlength={MAX_CUSTOM_PROMPT_CHARS}
-			placeholder="e.g. she opens the briefcase and a glowing map unfolds…"
+			placeholder={direction === 'before'
+				? 'e.g. she hides the letter right before he walks in…'
+				: 'e.g. she opens the briefcase and a glowing map unfolds…'}
 			bind:value={prompt}
 			disabled={disabled || creating}
 		></textarea>

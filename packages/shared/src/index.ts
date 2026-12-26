@@ -7,6 +7,12 @@ export const BRANCH_TYPES = ['natural', 'drama', 'twist'] as const;
 export type CoreBranchType = (typeof BRANCH_TYPES)[number];
 export type BranchType = CoreBranchType | 'custom';
 
+export const STORY_FORMATS = ['panel', 'webtoon'] as const;
+export type StoryFormat = (typeof STORY_FORMATS)[number];
+
+export const GENERATION_DIRECTIONS = ['after', 'before'] as const;
+export type GenerationDirection = (typeof GENERATION_DIRECTIONS)[number];
+
 export const BRANCH_META: Record<CoreBranchType, { label: string; blurb: string }> = {
 	natural: { label: 'Natural', blurb: 'Most likely next beat' },
 	drama: { label: 'Drama', blurb: 'Emotion turned up' },
@@ -45,6 +51,8 @@ export interface BranchIdea {
 	tone: string;
 	/** Uploaded image used as the basis for a custom branch, served at /files/uploads/... */
 	referenceImageUrl: string | null;
+	/** Whether these ideas describe the panel after or immediately before this panel. */
+	direction: GenerationDirection;
 	createdAt: string;
 }
 
@@ -63,7 +71,7 @@ export interface Render {
 	createdAt: string;
 	idea: Pick<
 		BranchIdea,
-		'id' | 'branchType' | 'title' | 'description' | 'tone' | 'shotSuggestion' | 'referenceImageUrl'
+		'id' | 'branchType' | 'title' | 'description' | 'tone' | 'shotSuggestion' | 'referenceImageUrl' | 'direction'
 	> | null;
 }
 
@@ -85,6 +93,19 @@ export interface Project {
 	title: string;
 	createdAt: string;
 	updatedAt: string;
+	/** 'panel' (default) or 'webtoon' (tall seamless vertical strips). */
+	format: StoryFormat;
+	/** Locked art style description, default ''. */
+	stylePrompt: string;
+	/** Continuity descriptions of recurring characters, default []. */
+	cast: string[];
+}
+
+export interface ProjectPatch {
+	title?: string;
+	format?: StoryFormat;
+	stylePrompt?: string;
+	cast?: string[];
 }
 
 export interface ProjectSummary extends Project {
@@ -115,11 +136,22 @@ export interface Breadcrumb {
 	label: string;
 }
 
+export interface PanelLink {
+	/** Earlier panel. */
+	fromPanelId: string;
+	/** Panel immediately after it. */
+	toPanelId: string;
+	/** True for the chosen story chain edge, false for alternate forks. */
+	canonical: boolean;
+	branchType: BranchType | null;
+}
+
 export interface ProjectTree {
 	project: Project;
 	currentPanelId: string | null;
 	roots: TreePanel[];
 	breadcrumb: Breadcrumb[];
+	links: PanelLink[];
 }
 
 export interface ProviderInfo {

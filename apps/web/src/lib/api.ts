@@ -2,10 +2,12 @@ import type {
 	ApiErrorBody,
 	BranchIdea,
 	CustomIdeaResponse,
+	GenerationDirection,
 	HealthResponse,
 	IdeasResponse,
 	PanelDetail,
 	ProjectDetail,
+	ProjectPatch,
 	ProjectTree,
 	ProjectsResponse,
 	Render,
@@ -74,6 +76,9 @@ export const api = {
 	getProject(id: string): Promise<ProjectDetail> {
 		return request(`/api/projects/${encodeURIComponent(id)}`);
 	},
+	updateProject(projectId: string, patch: ProjectPatch): Promise<ProjectDetail> {
+		return request(`/api/projects/${encodeURIComponent(projectId)}`, jsonInit('PATCH', patch));
+	},
 	getTree(id: string): Promise<ProjectTree> {
 		return request(`/api/projects/${encodeURIComponent(id)}/tree`);
 	},
@@ -92,32 +97,35 @@ export const api = {
 	getPanel(panelId: string): Promise<PanelDetail> {
 		return request(`/api/panels/${encodeURIComponent(panelId)}`);
 	},
-	generateIdeas(panelId: string, instruction?: string): Promise<IdeasResponse> {
-		return request(
-			`/api/panels/${encodeURIComponent(panelId)}/ideas`,
-			jsonInit('POST', instruction && instruction.trim() ? { instruction: instruction.trim() } : {})
-		);
+	generateIdeas(panelId: string, instruction?: string, direction?: GenerationDirection): Promise<IdeasResponse> {
+		const body: { instruction?: string; direction?: GenerationDirection } = {};
+		const cleanInstruction = instruction?.trim();
+		if (cleanInstruction) body.instruction = cleanInstruction;
+		if (direction) body.direction = direction;
+		return request(`/api/panels/${encodeURIComponent(panelId)}/ideas`, jsonInit('POST', body));
 	},
 	async createCustomIdea(
 		panelId: string,
-		input: { prompt?: string; title?: string; reference?: File | null }
+		input: { prompt?: string; title?: string; reference?: File | null; direction?: GenerationDirection }
 	): Promise<CustomIdeaResponse> {
 		const prompt = input.prompt?.trim() ?? '';
 		const title = input.title?.trim() ?? '';
+		const direction = input.direction;
 		if (input.reference) {
 			const form = new FormData();
 			if (prompt) form.set('prompt', prompt);
 			if (title) form.set('title', title);
+			if (direction) form.set('direction', direction);
 			form.set('reference', input.reference);
 			return request(`/api/panels/${encodeURIComponent(panelId)}/ideas/custom`, {
 				method: 'POST',
 				body: form
 			});
 		}
-		return request(
-			`/api/panels/${encodeURIComponent(panelId)}/ideas/custom`,
-			jsonInit('POST', title ? { prompt, title } : { prompt })
-		);
+		const body: { prompt: string; title?: string; direction?: GenerationDirection } = { prompt };
+		if (title) body.title = title;
+		if (direction) body.direction = direction;
+		return request(`/api/panels/${encodeURIComponent(panelId)}/ideas/custom`, jsonInit('POST', body));
 	},
 	getSettings(): Promise<SettingsResponse> {
 		return request('/api/settings');

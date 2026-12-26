@@ -1,4 +1,4 @@
-import type { BranchIdea, SceneSummary } from '@hardlypanels/shared';
+import type { BranchIdea, GenerationDirection, SceneSummary } from '@hardlypanels/shared';
 import {
 	analysisSystemPrompt,
 	analysisUserPrompt,
@@ -7,16 +7,27 @@ import {
 	defaultIdeaDrafts,
 	normalizeIdeas,
 	normalizeSceneSummary,
-	type IdeaDraft
+	type IdeaDraft,
+	type StoryBibleInput
 } from './prompts.js';
 import { parseJsonLoose } from '../utils/json.js';
 import { safeErrorMessage } from '../utils/errors.js';
 import type { AppConfig } from '../env.js';
 
+export interface SuggestBranchesInput {
+	summary: SceneSummary;
+	instruction?: string;
+	direction?: GenerationDirection;
+	imageDataUrl?: string;
+	history?: string[];
+	bible?: StoryBibleInput;
+}
+
 export interface TextProvider {
 	name: 'openrouter' | 'local' | 'mock';
+	revision(): string;
 	analyze(input: { imageDataUrl: string; note?: string }): Promise<SceneSummary>;
-	suggestBranches(input: { summary: SceneSummary; instruction?: string }): Promise<IdeaDraft[]>;
+	suggestBranches(input: SuggestBranchesInput): Promise<IdeaDraft[]>;
 }
 
 interface ChatMessage {
@@ -79,6 +90,9 @@ async function chatJson(opts: {
 export function createOpenRouterTextProvider(config: AppConfig): TextProvider {
 	return {
 		name: 'openrouter',
+		revision() {
+			return `openrouter:${config.textModel}`;
+		},
 		async analyze({ imageDataUrl, note }) {
 			const raw = await chatJson({
 				baseUrl: config.openrouterBaseUrl,
@@ -99,19 +113,26 @@ export function createOpenRouterTextProvider(config: AppConfig): TextProvider {
 			});
 			return normalizeSceneSummary(raw);
 		},
-		async suggestBranches({ summary, instruction }) {
+		async suggestBranches({ summary, instruction, direction, imageDataUrl, history, bible }) {
+			const text = branchUserPrompt(summary, instruction, { direction, history, bible });
+			const userContent = imageDataUrl
+				? [
+						{ type: 'text', text },
+						{ type: 'image_url', image_url: { url: imageDataUrl } }
+					]
+				: text;
 			const raw = await chatJson({
 				baseUrl: config.openrouterBaseUrl,
 				apiKey: config.openrouterApiKey,
 				model: config.textModel,
 				messages: [
-					{ role: 'system', content: branchSystemPrompt() },
-					{ role: 'user', content: branchUserPrompt(summary, instruction) }
+					{ role: 'system', content: branchSystemPrompt(direction) },
+					{ role: 'user', content: userContent }
 				],
 				temperature: 0.8,
 				maxTokens: 900
 			});
-			return normalizeIdeas(raw, instruction, summary);
+			return normalizeIdeas(raw, instruction, summary, { strict: true, direction });
 		}
 	};
 }
@@ -159,6 +180,9 @@ export function createLocalTextProvider(config: AppConfig): TextProvider {
 	};
 	return {
 		name: 'local',
+		revision() {
+			return `local:${config.localTextModel.trim() || 'auto'}`;
+		},
 		async analyze({ imageDataUrl, note }) {
 			const raw = await request(
 				[
@@ -176,16 +200,23 @@ export function createLocalTextProvider(config: AppConfig): TextProvider {
 			);
 			return normalizeSceneSummary(raw);
 		},
-		async suggestBranches({ summary, instruction }) {
+		async suggestBranches({ summary, instruction, direction, imageDataUrl, history, bible }) {
+			const text = branchUserPrompt(summary, instruction, { direction, history, bible });
+			const userContent = imageDataUrl
+				? [
+						{ type: 'text', text },
+						{ type: 'image_url', image_url: { url: imageDataUrl } }
+					]
+				: text;
 			const raw = await request(
 				[
-					{ role: 'system', content: branchSystemPrompt() },
-					{ role: 'user', content: branchUserPrompt(summary, instruction) }
+					{ role: 'system', content: branchSystemPrompt(direction) },
+					{ role: 'user', content: userContent }
 				],
 				0.8,
 				900
 			);
-			return normalizeIdeas(raw, instruction, summary);
+			return normalizeIdeas(raw, instruction, summary, { strict: true, direction });
 		}
 	};
 }
@@ -193,6 +224,9 @@ export function createLocalTextProvider(config: AppConfig): TextProvider {
 export function createMockTextProvider(): TextProvider {
 	return {
 		name: 'mock',
+		revision() {
+			return 'mock';
+		},
 		async analyze({ note }) {
 			const direction = note?.trim();
 			return normalizeSceneSummary({
@@ -206,8 +240,8 @@ export function createMockTextProvider(): TextProvider {
 				likely_story_context: direction ? `The next beat should follow the user's direction: ${direction}` : 'The story is at a turning point'
 			});
 		},
-		async suggestBranches({ summary, instruction }) {
-			return normalizeIdeas(null, instruction, summary);
+		async suggestBranches({ summary, instruction, direction }) {
+			return defaultIdeaDrafts(summary, instruction, direction);
 		}
 	};
 }

@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { branchMeta, type Render } from '@hardlypanels/shared';
+	import { branchMeta, type GenerationDirection, type Render } from '@hardlypanels/shared';
 	import { errorMessage } from '#lib';
+	import { directionLabel } from '#lib/story.js';
 	import ProgressStrip from './ProgressStrip.svelte';
 	import Spinner from './Spinner.svelte';
 
@@ -18,6 +19,9 @@
 	const idea = $derived(render.idea);
 	const branchType = $derived(idea?.branchType ?? 'natural');
 	const meta = $derived(branchMeta(branchType));
+	const direction = $derived<GenerationDirection>(idea?.direction ?? 'after');
+	const isBefore = $derived(direction === 'before');
+	const sideLabel = $derived(isBefore ? 'previous' : 'next');
 
 	let editingPrompt = $state(false);
 	let draft = $state('');
@@ -58,9 +62,9 @@
 	{#if render.status === 'pending'}
 		<div class="shimmer flex aspect-square w-full flex-col items-center justify-center gap-3 px-8 text-muted">
 			<Spinner size={22} />
-			<span class="text-sm font-semibold">Rendering next panel…</span>
+			<span class="text-sm font-semibold">Rendering {sideLabel} panel…</span>
 			<span class="text-xs text-faint">Usually 10–30 seconds</span>
-			<ProgressStrip label="Rendering next panel" thin />
+			<ProgressStrip label="Rendering {sideLabel} panel" thin />
 		</div>
 	{:else if render.status === 'failed'}
 		<div class="flex aspect-square w-full flex-col items-center justify-center gap-2 px-6 text-center">
@@ -91,8 +95,9 @@
 
 	<div class="flex flex-1 flex-col gap-2 px-4 pb-4 pt-3.5">
 		<div class="flex items-baseline gap-2">
-			<span class="branch-tag text-[11px] font-bold uppercase tracking-[0.12em]">{meta.label}</span>
-			{#if idea?.title}<h3 class="truncate text-[1.02rem] font-semibold text-cream">{idea.title}</h3>{/if}
+			<span class="branch-tag shrink-0 text-[11px] font-bold uppercase tracking-[0.12em]">{meta.label}</span>
+			{#if idea?.title}<h3 class="min-w-0 flex-1 truncate text-[1.02rem] font-semibold text-cream">{idea.title}</h3>{/if}
+			<span class="chip shrink-0">{directionLabel(direction)}</span>
 		</div>
 		{#if idea?.description}
 			<p class="text-[0.88rem] leading-relaxed text-muted line-clamp-2">{idea.description}</p>
@@ -126,8 +131,15 @@
 		{:else}
 			<div class="mt-auto flex flex-col gap-2 pt-1.5">
 				{#if render.status === 'done'}
-					<button class="btn btn-primary btn-block" disabled={busy || acting !== ''} onclick={() => run('choose')} title="Make this the current panel and get the next options">
-						{acting === 'choose' ? 'Making it canon…' : 'Choose'}
+					<button
+						class="btn btn-primary btn-block"
+						disabled={busy || acting !== ''}
+						onclick={() => run('choose')}
+						title={isBefore
+							? 'Place this panel immediately before the current one and lead the story into it'
+							: 'Make this the current panel and get the next options'}
+					>
+						{acting === 'choose' ? 'Making it canon…' : isBefore ? 'Choose as previous' : 'Choose as next'}
 					</button>
 					<div class="flex flex-wrap items-center justify-between gap-1">
 						<button class="btn btn-quiet btn-sm" disabled={busy || acting !== ''} onclick={() => run('branch')} title="Make this the current panel without generating ideas yet">

@@ -895,3 +895,560 @@ test('local image provider: posts source panel and prompt to an OpenAI-compatibl
 		await fs.rm(dir, { recursive: true, force: true });
 	}
 });
+
+test('PATCH project validates and persists title, format, stylePrompt and cast', async () => {
+	let res = await app.request('/api/projects', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ title: 'Bible story' })
+	});
+	assert.equal(res.status, 201);
+	const created = await json<ProjectDetail>(res);
+	const projectId = created.project.id;
+	assert.equal(created.project.format, 'panel');
+	assert.equal(created.project.stylePrompt, '');
+	assert.deepEqual(created.project.cast, []);
+
+	res = await app.request(`/api/projects/${projectId}`, {
+		method: 'PATCH',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({
+			title: '  Rooftop Bible  ',
+			format: 'webtoon',
+			stylePrompt: '  bold inked noir, warm rim light  ',
+			cast: ['  Mara, late 20s, silver bob, trench coat  ', 'The courier, wiry, hooded']
+		})
+	});
+	assert.equal(res.status, 200);
+	let patched = await json<ProjectDetail>(res);
+	assert.equal(patched.project.title, 'Rooftop Bible');
+	assert.equal(patched.project.format, 'webtoon');
+	assert.equal(patched.project.stylePrompt, 'bold inked noir, warm rim light');
+	assert.deepEqual(patched.project.cast, ['Mara, late 20s, silver bob, trench coat', 'The courier, wiry, hooded']);
+
+	res = await app.request(`/api/projects/${projectId}`);
+	patched = await json<ProjectDetail>(res);
+	assert.equal(patched.project.format, 'webtoon');
+	assert.equal(patched.project.stylePrompt, 'bold inked noir, warm rim light');
+	assert.deepEqual(patched.project.cast, ['Mara, late 20s, silver bob, trench coat', 'The courier, wiry, hooded']);
+
+	const badBodies: Array<Record<string, unknown>> = [
+		{ title: 42 },
+		{ title: '   ' },
+		{ title: 'x'.repeat(81) },
+		{ format: 'manga' },
+		{ stylePrompt: 12 },
+		{ stylePrompt: 'x'.repeat(1201) },
+		{ cast: 'Mara' },
+		{ cast: [''] },
+		{ cast: ['   '] },
+		{ cast: ['x'.repeat(241)] },
+		{ cast: Array.from({ length: 13 }, (_, i) => `member ${i}`) }
+	];
+	for (const body of badBodies) {
+		res = await app.request(`/api/projects/${projectId}`, {
+			method: 'PATCH',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(body)
+		});
+		assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(body)}`);
+		const error = (await res.json()) as { error: { code: string } };
+		assert.equal(error.error.code, 'bad_request');
+	}
+
+	res = await app.request('/api/projects/project_missing', {
+		method: 'PATCH',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ title: 'Nope' })
+	});
+	assert.equal(res.status, 404);
+});
+
+test('ideas, custom ideas and renders carry direction; mock SVG labels previous panels', async () => {
+	let res = await app.request('/api/projects', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ title: 'Direction story' })
+	});
+	const projectId = (await json<ProjectDetail>(res)).project.id;
+	res = await app.request(`/api/projects/${projectId}/panels/upload`, {
+		method: 'POST',
+		body: uploadForm(PNG_1X1)
+	});
+	const panelId = (await json<UploadPanelResponse>(res)).panel.id;
+
+	res = await app.request(`/api/panels/${panelId}/ideas`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ direction: 'before', instruction: 'a tense lead-in' })
+	});
+	assert.equal(res.status, 200);
+	const beforeIdeas = await json<IdeasResponse>(res);
+	assert.equal(beforeIdeas.ideas.length, 3);
+	assert.deepEqual(beforeIdeas.ideas.map((idea) => idea.branchType), ['natural', 'drama', 'twist']);
+	assert.ok(beforeIdeas.ideas.every((idea) => idea.direction === 'before'));
+
+	res = await app.request(`/api/panels/${panelId}/ideas`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ direction: 'sideways' })
+	});
+	assert.equal(res.status, 400);
+
+	res = await app.request(`/api/panels/${panelId}/ideas`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: '{}'
+	});
+	assert.equal(res.status, 200);
+	const afterIdeas = await json<IdeasResponse>(res);
+	assert.equal(afterIdeas.ideas.length, 3);
+	assert.ok(afterIdeas.ideas.every((idea) => idea.direction === 'after'));
+
+	// Custom ideas accept direction in JSON and multipart form data.
+	res = await app.request(`/api/panels/${panelId}/ideas/custom`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ prompt: 'A shadow moves first', direction: 'before' })
+	});
+	assert.equal(res.status, 201);
+	const customJson = (await json<CustomIdeaResponse>(res)).idea;
+	assert.equal(customJson.direction, 'before');
+
+	const form = new FormData();
+	form.set('prompt', 'A quiet lead-in from a reference');
+	form.set('direction', 'before');
+	form.set('reference', new File([PNG_1X1], 'ref.png', { type: 'image/png' }));
+	res = await app.request(`/api/panels/${panelId}/ideas/custom`, { method: 'POST', body: form });
+	assert.equal(res.status, 201);
+	const customForm = (await json<CustomIdeaResponse>(res)).idea;
+	assert.equal(customForm.direction, 'before');
+
+	// Both directions and both custom branches survive a regeneration of one direction.
+	res = await app.request(`/api/panels/${panelId}/ideas`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ direction: 'after' })
+	});
+	assert.equal(res.status, 200);
+	res = await app.request(`/api/panels/${panelId}`);
+	const detail = await json<PanelDetail>(res);
+	assert.equal(detail.ideas.filter((idea) => idea.direction === 'before' && idea.branchType !== 'custom').length, 3);
+	assert.equal(detail.ideas.filter((idea) => idea.direction === 'after' && idea.branchType !== 'custom').length, 3);
+	assert.equal(detail.ideas.filter((idea) => idea.branchType === 'custom').length, 2);
+
+	// Render a before idea; the render carries the idea direction and the mock SVG says PREVIOUS.
+	const beforeIdea = beforeIdeas.ideas[0];
+	res = await app.request(`/api/panels/${panelId}/render`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ ideaIds: [beforeIdea.id] })
+	});
+	assert.equal(res.status, 202);
+	await ctx.renders.settle();
+	res = await app.request(`/api/panels/${panelId}`);
+	const withRender = await json<PanelDetail>(res);
+	const render = withRender.renders.find((item) => item.branchIdeaId === beforeIdea.id);
+	assert.ok(render);
+	assert.equal(render!.idea?.direction, 'before');
+	assert.match(render!.promptUsed, /immediately BEFORE/i);
+	const svgRes = await app.request(render!.imageUrl!);
+	assert.equal(svgRes.status, 200);
+	const svg = await svgRes.text();
+	assert.match(svg, /PREVIOUS PANEL/);
+});
+
+test('webtoon project renders a tall SVG and carries format and story bible in the prompt', async () => {
+	let res = await app.request('/api/projects', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ title: 'Vertical strip' })
+	});
+	const projectId = (await json<ProjectDetail>(res)).project.id;
+	res = await app.request(`/api/projects/${projectId}`, {
+		method: 'PATCH',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({
+			format: 'webtoon',
+			stylePrompt: 'inked noir with amber rim light',
+			cast: ['Mara, silver bob, long dark trench coat']
+		})
+	});
+	assert.equal(res.status, 200);
+
+	res = await app.request(`/api/projects/${projectId}/panels/upload`, {
+		method: 'POST',
+		body: uploadForm(PNG_1X1)
+	});
+	const panelId = (await json<UploadPanelResponse>(res)).panel.id;
+	res = await app.request(`/api/panels/${panelId}/ideas`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: '{}'
+	});
+	const idea = (await json<IdeasResponse>(res)).ideas[0];
+	res = await app.request(`/api/panels/${panelId}/render`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ ideaIds: [idea.id] })
+	});
+	assert.equal(res.status, 202);
+	await ctx.renders.settle();
+	res = await app.request(`/api/panels/${panelId}`);
+	const detail = await json<PanelDetail>(res);
+	const render = detail.renders.find((item) => item.branchIdeaId === idea.id);
+	assert.ok(render && render.status === 'done');
+	assert.match(render!.promptUsed, /vertical webtoon panel/i);
+	assert.match(render!.promptUsed, /tall portrait composition/i);
+	assert.match(render!.promptUsed, /STORY BIBLE/i);
+	assert.match(render!.promptUsed, /inked noir with amber rim light/);
+	assert.match(render!.promptUsed, /Mara, silver bob, long dark trench coat/);
+
+	const svgRes = await app.request(render!.imageUrl!);
+	assert.equal(svgRes.status, 200);
+	const svg = await svgRes.text();
+	assert.match(svg, /<svg[^>]*width="720"[^>]*height="1280"/);
+	assert.match(svg, /NEXT PANEL/);
+	assert.match(svg, /source panel preserved/i);
+});
+
+test('before-select splices a new panel between the old parent and the source panel', async () => {
+	let res = await app.request('/api/projects', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ title: 'Splice story' })
+	});
+	const projectId = (await json<ProjectDetail>(res)).project.id;
+
+	res = await app.request(`/api/projects/${projectId}/panels/upload`, {
+		method: 'POST',
+		body: uploadForm(PNG_1X1, 'image/png', 'a.png')
+	});
+	const panelA = (await json<UploadPanelResponse>(res)).panel;
+
+	// A → P via a normal after-select.
+	res = await app.request(`/api/panels/${panelA.id}/ideas`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: '{}'
+	});
+	const afterIdea = (await json<IdeasResponse>(res)).ideas[0];
+	res = await app.request(`/api/panels/${panelA.id}/render`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ ideaIds: [afterIdea.id] })
+	});
+	await ctx.renders.settle();
+	res = await app.request(`/api/panels/${panelA.id}`);
+	const panelARender = (await json<PanelDetail>(res)).renders.find((r) => r.branchIdeaId === afterIdea.id)!;
+	res = await app.request(`/api/renders/${panelARender.id}/select`, { method: 'POST' });
+	const panelP = (await json<SelectRenderResponse>(res)).panel;
+	assert.equal(panelP.parentPanelId, panelA.id);
+
+	// Insert B immediately before P: A → B → P, old A → P becomes canonical=false.
+	res = await app.request(`/api/panels/${panelP.id}/ideas`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ direction: 'before', instruction: 'the setup right before' })
+	});
+	assert.equal(res.status, 200);
+	const beforeIdeas = await json<IdeasResponse>(res);
+	const beforeIdea = beforeIdeas.ideas[0];
+	res = await app.request(`/api/panels/${panelP.id}/render`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ ideaIds: [beforeIdea.id] })
+	});
+	assert.equal(res.status, 202);
+	await ctx.renders.settle();
+	res = await app.request(`/api/panels/${panelP.id}`);
+	const panelPRender = (await json<PanelDetail>(res)).renders.find((r) => r.branchIdeaId === beforeIdea.id)!;
+	res = await app.request(`/api/renders/${panelPRender.id}/select`, { method: 'POST' });
+	assert.equal(res.status, 200);
+	const selected = await json<SelectRenderResponse>(res);
+	const panelB = selected.panel;
+	assert.notEqual(panelB.id, panelP.id);
+	assert.equal(panelB.parentPanelId, panelA.id);
+	assert.equal(panelB.parentRenderId, panelPRender.id);
+	assert.equal(selected.currentPanelId, panelB.id);
+
+	// P now follows B.
+	res = await app.request(`/api/panels/${panelP.id}`);
+	assert.equal((await json<PanelDetail>(res)).panel.parentPanelId, panelB.id);
+
+	// Idempotent select returns the same B and does not duplicate links.
+	res = await app.request(`/api/renders/${panelPRender.id}/select`, { method: 'POST' });
+	const again = await json<SelectRenderResponse>(res);
+	assert.equal(again.panel.id, panelB.id);
+	assert.equal(again.currentPanelId, panelB.id);
+
+	res = await app.request(`/api/projects/${projectId}/tree`);
+	const tree = await json<ProjectTree>(res);
+	assert.equal(tree.roots.length, 1);
+	assert.equal(tree.roots[0].id, panelA.id);
+	assert.ok(tree.roots[0].children.some((child) => child.id === panelB.id));
+	assert.ok(tree.roots[0].children.every((child) => child.id !== panelP.id));
+	const nodeB = tree.roots[0].children.find((child) => child.id === panelB.id)!;
+	assert.ok(nodeB.children.some((child) => child.id === panelP.id));
+	assert.deepEqual(tree.breadcrumb.map((crumb) => crumb.id), [panelA.id, panelB.id]);
+
+	const linkAP = tree.links.find((link) => link.fromPanelId === panelA.id && link.toPanelId === panelP.id);
+	const linkAB = tree.links.find((link) => link.fromPanelId === panelA.id && link.toPanelId === panelB.id);
+	const linkBP = tree.links.find((link) => link.fromPanelId === panelB.id && link.toPanelId === panelP.id);
+	assert.ok(linkAP, 'old A → P edge is kept as an alternate fork');
+	assert.equal(linkAP!.canonical, false);
+	assert.ok(linkAB && linkAB.canonical === true);
+	assert.ok(linkBP && linkBP.canonical === true);
+	assert.equal(new Set(tree.links.map((link) => `${link.fromPanelId}->${link.toPanelId}`)).size, tree.links.length);
+
+	// No duplicate panel nodes in the tree hierarchy.
+	const visited: string[] = [];
+	const collect = (node: ProjectTree['roots'][number]) => {
+		visited.push(node.id);
+		for (const child of node.children) collect(child);
+	};
+	for (const root of tree.roots) collect(root);
+	assert.equal(new Set(visited).size, visited.length);
+	assert.deepEqual(new Set(visited), new Set([panelA.id, panelB.id, panelP.id]));
+});
+
+test('strict idea validation rejects incomplete live model output with a 502', async () => {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hardlypanels-strict-'));
+	const originalFetch = globalThis.fetch;
+	const completionCalls: Array<Record<string, unknown>> = [];
+	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		const url = String(input);
+		if (url.endsWith('/chat/completions')) {
+			const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+			const messages = body.messages as Array<{ role: string; content: unknown }>;
+			const system = String(messages[0]?.content ?? '');
+			completionCalls.push(body);
+			const content = /comic editor/i.test(system)
+				? JSON.stringify({
+						characters: ['Mara'],
+						setting: 'rooftop at dusk',
+						visible_actions: 'holds a case',
+						emotional_state: 'wary',
+						style: 'noir ink',
+						camera: 'medium shot',
+						continuity_notes: 'same coat',
+						likely_story_context: 'handoff'
+					})
+				: JSON.stringify({
+						ideas: [
+							{ type: 'natural', title: 'She opens it', description: 'The latch clicks.', tone: 'calm', shot: 'close-up' },
+							{ type: 'drama', title: 'Footsteps', description: 'Someone is coming.', tone: 'tense', shot: 'wide' }
+						]
+					});
+			return new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
+				status: 200,
+				headers: { 'content-type': 'application/json' }
+			});
+		}
+		return new Response('not found', { status: 404 });
+	}) as typeof fetch;
+	const localCtx = createContext(
+		resolveConfig({
+			HARDLYPANELS_DATA_DIR: dir,
+			TEXT_PROVIDER: 'local',
+			LOCAL_TEXT_MODEL: 'vision-test'
+		})
+	);
+	try {
+		const localApp = createApp(localCtx);
+		let res = await localApp.request('/api/projects', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ title: 'Strict story' })
+		});
+		const projectId = (await json<ProjectDetail>(res)).project.id;
+		res = await localApp.request(`/api/projects/${projectId}/panels/upload`, {
+			method: 'POST',
+			body: uploadForm(PNG_1X1)
+		});
+		assert.equal(res.status, 201);
+		const panel = (await json<UploadPanelResponse>(res)).panel;
+
+		res = await localApp.request(`/api/panels/${panel.id}/ideas`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ direction: 'before' })
+		});
+		assert.equal(res.status, 502);
+		const error = (await res.json()) as { error: { code: string; message: string } };
+		assert.equal(error.error.code, 'text_provider_error');
+		assert.match(error.error.message, /incomplete|all three ideas/i);
+
+		// The live branch call was grounded in the actual panel image (text first, image second).
+		const ideaCall = completionCalls.find((body) => {
+			const messages = body.messages as Array<{ role: string; content: unknown }>;
+			return /story breaker/i.test(String(messages[0]?.content ?? ''));
+		});
+		assert.ok(ideaCall, 'expected a branch suggestion model call');
+		const ideaMessages = ideaCall!.messages as Array<{ content: unknown }>;
+		assert.ok(/BEFORE/i.test(String(ideaMessages[0].content)));
+		const parts = ideaMessages[1].content as Array<{ type: string; image_url?: { url: string } }>;
+		assert.equal(parts[0].type, 'text');
+		assert.equal(parts[1].type, 'image_url');
+		assert.match(parts[1].image_url!.url, /^data:image\/png;base64,/);
+	} finally {
+		globalThis.fetch = originalFetch;
+		await localCtx.renders.settle();
+		localCtx.db.close();
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});
+
+test('summary provenance: mock summaries are re-analyzed by a live provider; SVG summaries stay derived', async () => {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hardlypanels-provenance-'));
+	const originalFetch = globalThis.fetch;
+	let analysisCalls = 0;
+	let ideaCalls = 0;
+	const ideaRequests: Array<Record<string, unknown>> = [];
+	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		const url = String(input);
+		if (url.endsWith('/chat/completions')) {
+			const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+			const messages = body.messages as Array<{ role: string; content: unknown }>;
+			const system = String(messages[0]?.content ?? '');
+			if (/comic editor/i.test(system)) {
+				analysisCalls++;
+				const content = JSON.stringify({
+					characters: ['Inspector Mara, 30s, silver bob, trench coat'],
+					setting: 'live rainy rooftop',
+					visible_actions: 'holds a lantern over the case',
+					emotional_state: 'wary',
+					style: 'live ink noir palette',
+					camera: 'wide shot',
+					continuity_notes: 'same trench coat and case',
+					likely_story_context: 'the handoff'
+				});
+				return new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			ideaCalls++;
+			ideaRequests.push(body);
+			const content = JSON.stringify({
+				ideas: [
+					{ type: 'natural', title: 'She opens it', description: 'The latch clicks.', tone: 'calm', shot: 'close-up' },
+					{ type: 'drama', title: 'Footsteps', description: 'Someone is coming.', tone: 'tense', shot: 'wide' },
+					{ type: 'twist', title: 'Empty', description: 'The case is empty.', tone: 'shock', shot: 'insert' }
+				]
+			});
+			return new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
+				status: 200,
+				headers: { 'content-type': 'application/json' }
+			});
+		}
+		return new Response('not found', { status: 404 });
+	}) as typeof fetch;
+	const localCtx = createContext(resolveConfig({ HARDLYPANELS_DATA_DIR: dir }));
+	const localApp = createApp(localCtx);
+	try {
+		let res = await localApp.request('/api/projects', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ title: 'Provenance story' })
+		});
+		const projectId = (await json<ProjectDetail>(res)).project.id;
+		// Uploaded while the provider is mock: stored summary is a mock placeholder.
+		res = await localApp.request(`/api/projects/${projectId}/panels/upload`, {
+			method: 'POST',
+			body: uploadForm(PNG_1X1)
+		});
+		const panel = (await json<UploadPanelResponse>(res)).panel;
+		assert.equal(localCtx.repo.getSummarySource(panel.id), 'mock');
+		assert.equal(analysisCalls, 0);
+		assert.equal((await json<ProjectDetail>(await localApp.request(`/api/projects/${projectId}`))).project.stylePrompt, '');
+
+		// Switch the text provider live (local OpenAI-compatible stub).
+		res = await localApp.request('/api/settings', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ textProvider: 'local', localTextModel: 'vision-live' })
+		});
+		assert.equal(res.status, 200);
+
+		res = await localApp.request(`/api/panels/${panel.id}/ideas`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: '{}'
+		});
+		assert.equal(res.status, 200);
+		const generated = await json<IdeasResponse>(res);
+		assert.equal(generated.ideas.length, 3);
+		assert.equal(generated.sceneSummary.setting, 'live rainy rooftop');
+		assert.equal(analysisCalls, 1);
+		assert.equal(ideaCalls, 1);
+
+		// The stale mock summary was replaced by a fresh live read and saved with provenance.
+		const panelDetail = await json<PanelDetail>(await localApp.request(`/api/panels/${panel.id}`));
+		assert.equal(panelDetail.panel.sceneSummary?.setting, 'live rainy rooftop');
+		assert.equal(localCtx.repo.getSummarySource(panel.id), 'live:local:vision-live');
+
+		// The branch call attached the actual panel image after the text part.
+		const branchMessages = ideaRequests[0].messages as Array<{ content: unknown }>;
+		const parts = branchMessages[1].content as Array<{ type: string; image_url?: { url: string } }>;
+		assert.equal(parts[0].type, 'text');
+		assert.equal(parts[1].type, 'image_url');
+		assert.match(parts[1].image_url!.url, /^data:image\/png;base64,/);
+
+		// First live read auto-filled the untouched story bible.
+		const afterBible = await json<ProjectDetail>(await localApp.request(`/api/projects/${projectId}`));
+		assert.equal(afterBible.project.stylePrompt, 'live ink noir palette');
+		assert.deepEqual(afterBible.project.cast, ['Inspector Mara, 30s, silver bob, trench coat']);
+
+		// A second idea call reuses the fresh live summary instead of calling vision again.
+		res = await localApp.request(`/api/panels/${panel.id}/ideas`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: '{}'
+		});
+		assert.equal(res.status, 200);
+		const regenerated = await json<IdeasResponse>(res);
+		assert.equal(analysisCalls, 1);
+		assert.equal(ideaCalls, 2);
+
+		// PATCH edits win after auto-fill.
+		res = await localApp.request(`/api/projects/${projectId}`, {
+			method: 'PATCH',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ stylePrompt: 'user locked style', cast: ['User cast member'] })
+		});
+		assert.equal(res.status, 200);
+		const editedBible = await json<ProjectDetail>(res);
+		assert.equal(editedBible.project.stylePrompt, 'user locked style');
+		assert.deepEqual(editedBible.project.cast, ['User cast member']);
+
+		// A generated SVG panel derives its summary from the parent/idea and never reaches vision.
+		const idea = regenerated.ideas[0];
+		res = await localApp.request(`/api/panels/${panel.id}/render`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ ideaIds: [idea.id] })
+		});
+		assert.equal(res.status, 202);
+		await localCtx.renders.settle();
+		const render = (await json<PanelDetail>(await localApp.request(`/api/panels/${panel.id}`))).renders.find(
+			(item) => item.branchIdeaId === idea.id
+		)!;
+		res = await localApp.request(`/api/renders/${render.id}/select`, { method: 'POST' });
+		const child = (await json<SelectRenderResponse>(res)).panel;
+		const callsBefore = analysisCalls;
+		res = await localApp.request(`/api/panels/${child.id}/ideas`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: '{}'
+		});
+		assert.equal(res.status, 200);
+		assert.equal(analysisCalls, callsBefore, 'generated SVG must not be sent to the vision model');
+		assert.equal(localCtx.repo.getSummarySource(child.id), 'derived');
+	} finally {
+		globalThis.fetch = originalFetch;
+		await localCtx.renders.settle();
+		localCtx.db.close();
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});

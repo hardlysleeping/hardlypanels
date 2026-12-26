@@ -101,10 +101,17 @@ export class PanelRenderService {
 		}
 
 		const createdAt = nowIso();
+		const direction = render.idea?.direction === 'before' ? 'before' : 'after';
+		const branchType = render.idea?.branchType ?? null;
+		const oldParentId =
+			direction === 'before' && sourcePanel.parentPanelId && this.repo.getPanel(sourcePanel.parentPanelId)
+				? sourcePanel.parentPanelId
+				: null;
+
 		const child: Panel = {
 			id: newId('panel'),
 			projectId: sourcePanel.projectId,
-			parentPanelId: sourcePanel.id,
+			parentPanelId: direction === 'before' ? oldParentId : sourcePanel.id,
 			parentRenderId: render.id,
 			imageUrl: render.imageUrl,
 			sourceType: 'generated',
@@ -116,6 +123,38 @@ export class PanelRenderService {
 
 		this.repo.transaction(() => {
 			this.repo.insertPanel(child);
+			if (direction === 'before') {
+				// Splice the new panel B between old parent A and source panel P: A → B → P.
+				this.repo.clearCanonicalIncoming(sourcePanel.projectId, sourcePanel.id);
+				this.repo.upsertEdge({
+					projectId: sourcePanel.projectId,
+					fromPanelId: child.id,
+					toPanelId: sourcePanel.id,
+					canonical: true,
+					branchType,
+					createdAt
+				});
+				if (oldParentId) {
+					this.repo.upsertEdge({
+						projectId: sourcePanel.projectId,
+						fromPanelId: oldParentId,
+						toPanelId: child.id,
+						canonical: true,
+						branchType,
+						createdAt
+					});
+				}
+				this.repo.updatePanelParent(sourcePanel.id, child.id);
+			} else {
+				this.repo.upsertEdge({
+					projectId: sourcePanel.projectId,
+					fromPanelId: sourcePanel.id,
+					toPanelId: child.id,
+					canonical: true,
+					branchType,
+					createdAt
+				});
+			}
 			this.repo.setRenderSelectedPanel(render.id, child.id);
 			this.repo.setCurrentPanel(sourcePanel.projectId, child.id);
 			this.repo.touchProject(sourcePanel.projectId, createdAt);
@@ -158,6 +197,14 @@ export class PanelRenderService {
 			if (!panel) throw new Error('Source panel not found');
 			const idea = render.idea;
 
+			const project = this.repo.getProject(panel.projectId);
+			const direction = idea?.direction === 'before' ? 'before' : 'after';
+			const format = project?.format === 'webtoon' ? 'webtoon' : 'panel';
+			const bible = {
+				stylePrompt: project?.stylePrompt ?? '',
+				cast: project?.cast ?? []
+			};
+
 			let promptUsed = render.promptUsed;
 			if (!promptUsed) {
 				const summary = await this.analysis.ensureSummaryForPanel(panel);
@@ -167,13 +214,16 @@ export class PanelRenderService {
 					summary,
 					idea: idea ?? {
 						branchType: 'natural',
-						title: 'Next beat',
+						title: direction === 'before' ? 'Previous beat' : 'Next beat',
 						description: 'Continue the story by one beat.',
 						tone: 'steady',
 						shotSuggestion: summary.camera
 					},
 					extraDirection,
-					hasReferenceImage: !!idea?.referenceImageUrl
+					hasReferenceImage: !!idea?.referenceImageUrl,
+					direction,
+					bible,
+					format
 				});
 				this.repo.updateRenderPrompt(render.id, promptUsed);
 			}
@@ -187,13 +237,17 @@ export class PanelRenderService {
 				sourceDataUrl,
 				prompt: promptUsed,
 				referenceDataUrl,
+				format,
+				direction,
 				meta: idea
 					? {
 							title: idea.title,
 							description: idea.description,
 							branchType: idea.branchType,
 							tone: idea.tone,
-							shotSuggestion: idea.shotSuggestion
+							shotSuggestion: idea.shotSuggestion,
+							format,
+							direction
 						}
 					: undefined
 			});

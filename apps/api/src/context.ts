@@ -32,6 +32,9 @@ function dynamicTextProvider(getConfig: () => AppConfig): TextProvider {
 		get name() {
 			return createTextProvider(getConfig()).name;
 		},
+		revision() {
+			return createTextProvider(getConfig()).revision();
+		},
 		analyze(input) {
 			return createTextProvider(getConfig()).analyze(input);
 		},

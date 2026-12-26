@@ -1,11 +1,13 @@
 import {
 	MAX_CUSTOM_PROMPT_CHARS,
 	type BranchIdea,
+	type GenerationDirection,
+	type Panel,
 	type SceneSummary
 } from '@hardlypanels/shared';
 import { HttpError, notFound, safeErrorMessage } from '../utils/errors.js';
 import { newId, nowIso } from '../utils/id.js';
-import { normalizeIdeas, defaultIdeaDrafts, type IdeaDraft } from '../ai/prompts.js';
+import { normalizeIdeas } from '../ai/prompts.js';
 import type { Repo } from '../db/repo.js';
 import type { LocalStorage } from '../storage/local.js';
 import type { TextProvider } from '../ai/text.js';
@@ -21,6 +23,7 @@ export interface UpdateIdeaPatch {
 export interface CustomIdeaInput {
 	prompt?: string;
 	title?: string;
+	direction?: GenerationDirection;
 	reference?: { data: Buffer; ext: string };
 }
 
@@ -70,6 +73,7 @@ export class BranchIdeaService {
 			shotSuggestion: '',
 			tone: 'custom',
 			referenceImageUrl,
+			direction: input.direction === 'before' ? 'before' : 'after',
 			createdAt
 		};
 
@@ -78,9 +82,14 @@ export class BranchIdeaService {
 		return idea;
 	}
 
-	async generate(panelId: string, instruction?: string): Promise<{ ideas: BranchIdea[]; sceneSummary: SceneSummary }> {
+	async generate(
+		panelId: string,
+		instruction?: string,
+		direction: GenerationDirection = 'after'
+	): Promise<{ ideas: BranchIdea[]; sceneSummary: SceneSummary }> {
 		const panel = this.repo.getPanel(panelId);
 		if (!panel) throw notFound('Panel not found');
+		const dir: GenerationDirection = direction === 'before' ? 'before' : 'after';
 
 		const cleanInstruction = instruction?.trim().slice(0, 300) || undefined;
 		let summary: SceneSummary;
@@ -90,38 +99,76 @@ export class BranchIdeaService {
 			throw new HttpError(502, 'text_provider_error', `Could not read the panel: ${safeErrorMessage(err)}`);
 		}
 
-		let drafts: IdeaDraft[];
+		let imageDataUrl: string | undefined;
+		const isGeneratedSvg = panel.sourceType === 'generated' && panel.imageUrl.toLowerCase().endsWith('.svg');
+		if (!isGeneratedSvg) {
+			try {
+				imageDataUrl = await this.storage.toDataUrl(panel.imageUrl);
+			} catch {
+				imageDataUrl = undefined;
+			}
+		}
+		const project = this.repo.getProject(panel.projectId);
+		const bible = {
+			stylePrompt: project?.stylePrompt ?? '',
+			cast: project?.cast ?? []
+		};
+		const history = dir === 'before' ? [] : this.buildHistory(panel);
+
+		let drafts;
 		try {
-			drafts = await this.text.suggestBranches({ summary, instruction: cleanInstruction });
+			drafts = await this.text.suggestBranches({
+				summary,
+				instruction: cleanInstruction,
+				direction: dir,
+				imageDataUrl,
+				history,
+				bible
+			});
 		} catch (err) {
 			throw new HttpError(502, 'text_provider_error', `Could not generate ideas: ${safeErrorMessage(err)}`);
 		}
 
-		const normalized = normalizeIdeas(drafts, cleanInstruction, summary);
-		// Guarantee the three options are actually different readings.
-		const fallback = defaultIdeaDrafts(summary, cleanInstruction);
-		const seen = new Set<string>();
-		const ideasDrafts = normalized.map((draft, index) => {
-			const key = draft.description.toLowerCase();
-			if (seen.has(key)) return fallback[index];
-			seen.add(key);
-			return draft;
-		});
+		let ideasDrafts;
+		try {
+			ideasDrafts = normalizeIdeas(drafts, cleanInstruction, summary, { strict: true, direction: dir });
+		} catch (err) {
+			throw new HttpError(502, 'text_provider_error', `Could not generate ideas: ${safeErrorMessage(err)}`);
+		}
 
 		const createdAt = nowIso();
 		const ideas: BranchIdea[] = ideasDrafts.map((draft) => ({
 			id: newId('idea'),
 			panelId,
 			referenceImageUrl: null,
+			direction: dir,
 			createdAt,
 			...draft
 		}));
 
-		// Keep ideas that already have renders (history); replace unused suggestions.
-		this.repo.deleteUnrenderedIdeas(panelId);
+		// Keep ideas that already have renders (history) and the other direction; replace only this direction's unused suggestions.
+		this.repo.deleteUnrenderedIdeas(panelId, dir);
 		this.repo.insertIdeas(ideas);
 		this.repo.touchProject(panel.projectId, createdAt);
 		return { ideas, sceneSummary: summary };
+	}
+
+	/** Short ancestor history (oldest first) for continuity when scripting the next panel. */
+	private buildHistory(panel: Panel): string[] {
+		const beats: string[] = [];
+		const guard = new Set<string>();
+		let cursorId: string | null = panel.parentPanelId;
+		while (cursorId && !guard.has(cursorId)) {
+			guard.add(cursorId);
+			const cursor = this.repo.getPanel(cursorId);
+			if (!cursor) break;
+			const render = cursor.parentRenderId ? this.repo.getRender(cursor.parentRenderId) : null;
+			const idea = render?.idea ?? null;
+			if (idea) beats.push(`${idea.title}: ${idea.description}`);
+			else if (cursor.selectedBranchLabel) beats.push(cursor.selectedBranchLabel);
+			cursorId = cursor.parentPanelId;
+		}
+		return beats.reverse().slice(-4);
 	}
 
 	update(ideaId: string, patch: UpdateIdeaPatch): BranchIdea {
