@@ -14,6 +14,17 @@
 			});
 		}
 	});
+
+	function skipToContent(event: MouseEvent): void {
+		const main = document.querySelector('main');
+		if (!main) return;
+		event.preventDefault();
+		if (!main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1');
+		main.focus({ preventScroll: true });
+		main.scrollIntoView({ block: 'start' });
+	}
 </script>
+
+<a class="skip-link" href="#main" onclick={skipToContent}>Skip to content</a>
 
 {@render children()}

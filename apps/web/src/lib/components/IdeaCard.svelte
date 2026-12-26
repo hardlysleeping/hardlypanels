@@ -1,7 +1,9 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { BRANCH_META, type BranchIdea, type CoreBranchType } from '@hardlypanels/shared';
 	import { errorMessage } from '#lib';
 	import { directionLabel } from '#lib/story.js';
+	import Spinner from './Spinner.svelte';
 
 	interface Props {
 		idea: BranchIdea;
@@ -26,15 +28,20 @@
 	let draftDescription = $state('');
 	let saving = $state(false);
 	let saveError = $state('');
+	let titleInputEl = $state<HTMLInputElement | undefined>(undefined);
 
-	function startEdit(): void {
+	async function startEdit(): Promise<void> {
 		draftTitle = idea.title;
 		draftDescription = idea.description;
 		saveError = '';
 		editing = true;
+		await tick();
+		titleInputEl?.focus();
+		titleInputEl?.select();
 	}
 
 	function cancel(): void {
+		if (saving) return;
 		editing = false;
 		saveError = '';
 	}
@@ -59,18 +66,39 @@
 			saving = false;
 		}
 	}
+
+	function onFormKeydown(event: KeyboardEvent): void {
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			cancel();
+		}
+	}
 </script>
 
-<article class="branch-card fade-in" data-branch={idea.branchType} data-selected={selected ? 'true' : 'false'}>
-	<div class="flex items-center justify-between gap-2 px-4 pt-4">
-		<div class="flex min-w-0 items-baseline gap-2">
+<article
+	id={`idea-${idea.id}`}
+	class="branch-card idea-card fade-in"
+	data-branch={idea.branchType}
+	data-selected={selected ? 'true' : 'false'}
+	aria-busy={saving ? 'true' : undefined}
+>
+	<div class="flex items-start justify-between gap-2 px-4 pt-4">
+		<div class="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
 			<span class="branch-tag shrink-0 text-[11px] font-bold uppercase tracking-[0.12em]">{meta.label}</span>
-			<span class="truncate text-[11px] text-faint">{idea.branchType in BRANCH_META ? (isBefore ? 'What came before' : meta.blurb) : meta.blurb}</span>
+			<span class="min-w-0 truncate text-[11px] text-faint"
+				>{idea.branchType in BRANCH_META ? (isBefore ? 'What came before' : meta.blurb) : meta.blurb}</span
+			>
 		</div>
 		<div class="flex shrink-0 items-center gap-1">
 			<span class="chip">{directionLabel(idea.direction)}</span>
 			{#if !editing}
-				<button class="btn btn-quiet btn-sm -mr-1.5 shrink-0" disabled={disabled} onclick={startEdit} aria-label={`Edit ${meta.label} idea`}>
+				<button
+					type="button"
+					class="btn btn-quiet btn-sm -mr-1.5 shrink-0"
+					disabled={disabled}
+					onclick={() => void startEdit()}
+					aria-label={`Edit ${meta.label} idea`}
+				>
 					Edit
 				</button>
 			{/if}
@@ -78,9 +106,10 @@
 	</div>
 
 	{#if editing}
-		<form class="flex flex-col gap-2 px-4 pb-4 pt-3" onsubmit={save}>
+		<form class="flex flex-col gap-2 px-4 pb-4 pt-3" onsubmit={save} onkeydown={onFormKeydown}>
 			<label class="text-xs font-semibold text-muted" for={`idea-title-${idea.id}`}>Title</label>
 			<input
+				bind:this={titleInputEl}
 				id={`idea-title-${idea.id}`}
 				class="field !py-2.5 text-[0.95rem]"
 				bind:value={draftTitle}
@@ -96,31 +125,40 @@
 				bind:value={draftDescription}
 				maxlength="600"
 				disabled={saving}
+				rows="4"
 			></textarea>
 			{#if saveError}
-				<p class="text-xs text-danger">{saveError}</p>
+				<p class="text-xs text-danger" role="alert">{saveError}</p>
 			{/if}
 			<div class="flex justify-end gap-2 pt-1">
 				<button type="button" class="btn btn-quiet btn-sm" onclick={cancel} disabled={saving}>Cancel</button>
 				<button type="submit" class="btn btn-primary btn-sm" disabled={saving || !draftDescription.trim()}>
-					{saving ? 'Saving…' : 'Save idea'}
+					{#if saving}<Spinner size={12} /> Saving…{:else}Save idea{/if}
 				</button>
 			</div>
 		</form>
 	{:else}
-		<div class="flex flex-1 flex-col gap-2 px-4 pb-4 pt-1.5">
+		<div class="flex flex-1 flex-col gap-2 px-4 pb-4 pt-2">
 			<h3 class="text-[1.05rem] font-semibold leading-snug text-cream">{idea.title}</h3>
 			<p class="text-[0.92rem] leading-relaxed text-muted">{idea.description}</p>
 			{#if idea.referenceImageUrl}
 				<button
 					type="button"
-					class="relative block overflow-hidden rounded-xl border border-line bg-ink-2"
+					class="relative block w-full overflow-hidden rounded-xl border border-line bg-ink-2 transition hover:border-ember/50"
 					onclick={() => onPreview?.(idea)}
 					aria-label="Preview custom branch reference image"
 				>
-					<img src={idea.referenceImageUrl} alt="Custom branch reference" class="max-h-40 w-full object-contain" loading="lazy" />
-					<span class="chip absolute left-2 top-2">Reference</span>
-					<span class="absolute bottom-2 right-2 grid h-6 w-6 place-items-center rounded-full bg-ink/80 text-[11px] text-cream" aria-hidden="true">⤢</span>
+					<img
+						src={idea.referenceImageUrl}
+						alt="Custom branch reference"
+						class="max-h-40 w-full object-contain"
+						loading="lazy"
+					/>
+					<span class="chip absolute left-2 top-2 bg-ink/70">Reference</span>
+					<span
+						class="absolute bottom-2 right-2 grid h-8 w-8 place-items-center rounded-full bg-ink/80 text-[11px] text-cream"
+						aria-hidden="true">⤢</span
+					>
 				</button>
 			{/if}
 			{#if idea.tone || idea.shotSuggestion}
@@ -132,14 +170,47 @@
 		</div>
 	{/if}
 
-	<div class="border-t border-line-soft px-4 py-3">
+	<div class="border-t border-line-soft {selected ? 'bg-ember/[0.06]' : ''} px-4 py-3">
 		<button
+			type="button"
 			class="btn btn-sm btn-block {selected ? 'btn-primary' : ''}"
 			aria-pressed={selected}
 			disabled={disabled || editing}
 			onclick={() => onToggle(idea.id)}
 		>
-			{selected ? '✓ Selected for render' : 'Select for render'}
+			{#if selected}
+				<span aria-hidden="true">✓</span> Selected for render
+			{:else}
+				Select for render
+			{/if}
 		</button>
 	</div>
 </article>
+
+<style>
+	.idea-card {
+		transition:
+			border-color 160ms ease,
+			background-color 160ms ease,
+			box-shadow 160ms ease,
+			transform 160ms ease;
+	}
+	.idea-card[data-selected='true'] {
+		box-shadow:
+			0 0 0 1px var(--accent, var(--color-ember)),
+			0 16px 36px -26px var(--accent, var(--color-ember));
+	}
+	@media (pointer: coarse) {
+		.btn {
+			min-height: 2.75rem;
+		}
+		.btn-sm {
+			min-height: 2.75rem;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.idea-card {
+			transition: none;
+		}
+	}
+</style>

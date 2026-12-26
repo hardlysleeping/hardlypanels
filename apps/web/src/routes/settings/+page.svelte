@@ -1,17 +1,19 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
 	import type { ModelOption, ModelsResponse, SettingsPatch, SettingsResponse, SecretStatus } from '@hardlypanels/shared';
 	import { api, errorMessage } from '#lib';
 	import BrandMark from '#lib/components/BrandMark.svelte';
 	import ModelPicker from '#lib/components/ModelPicker.svelte';
 	import Spinner from '#lib/components/Spinner.svelte';
 
+	type Source = 'openrouter' | 'local' | 'mock';
+	type KeyWhich = 'openrouter' | 'local-text' | 'local-image';
+
 	let settings = $state<SettingsResponse | null>(null);
 	let loaded = $state(false);
 	let loadError = $state('');
 
 	let openrouterInput = $state('');
-	let falInput = $state('');
 	let textModel = $state('');
 	let imageModel = $state('');
 	let localTextModel = $state('');
@@ -20,41 +22,41 @@
 	let localImageModel = $state('');
 	let localImageBaseUrl = $state('http://127.0.0.1:8080/v1');
 	let localImageKeyInput = $state('');
+	let localOpen = $state(false);
 	let saving = $state(false);
-	let clearing = $state<'openrouter' | 'fal' | 'local-text' | 'local-image' | ''>('');
+	let clearing = $state<KeyWhich | ''>('');
 	let error = $state('');
 	let notice = $state('');
+	let noticeEl: HTMLDivElement | undefined = $state();
 
 	let openrouterCatalog = $state<ModelsResponse | null>(null);
-	let falCatalog = $state<ModelsResponse | null>(null);
+	let imageCatalog = $state<ModelsResponse | null>(null);
 	let localTextCatalog = $state<ModelsResponse | null>(null);
 	let localImageCatalog = $state<ModelsResponse | null>(null);
 	let modelsLoading = $state(true);
 
 	let autoTimer: ReturnType<typeof setTimeout> | undefined;
+	let initialized = false;
 
-	const textSources = [
+	const sources: readonly (readonly [Source, string])[] = [
 		['openrouter', 'OpenRouter API'],
 		['local', 'Local model'],
 		['mock', 'Placeholder']
-	] as const;
+	];
 
-	const imageSources = [
-		['fal', 'fal API'],
-		['local', 'Local model'],
-		['mock', 'Placeholder']
-	] as const;
-
-	const textSource = $derived<'openrouter' | 'local' | 'mock'>(settings?.textSource ?? 'mock');
-	const imageSource = $derived<'fal' | 'local' | 'mock'>(settings?.imageSource ?? 'mock');
+	const textSource = $derived<Source>(settings?.textSource ?? 'mock');
+	const imageSource = $derived<Source>(settings?.imageSource ?? 'mock');
 	const textLive = $derived(!!settings && settings.providers.text !== 'mock');
 	const imageLive = $derived(!!settings && settings.providers.image !== 'mock');
+	const keySet = $derived(!!settings && settings.openrouterApiKey.set);
+
 	const statusLabel = $derived.by(() => {
 		if (!settings) return '';
 		if (textLive && imageLive) return 'Live AI';
 		if (!textLive && !imageLive) return 'Demo mode';
 		return 'Partly live';
 	});
+
 	const textPlace = $derived.by(() => {
 		if (!settings) return 'placeholder';
 		if (settings.providers.text === 'openrouter') return `OpenRouter · ${settings.providers.textModel}`;
@@ -63,39 +65,48 @@
 	});
 	const imagePlace = $derived.by(() => {
 		if (!settings) return 'placeholder';
-		if (settings.providers.image === 'fal') return `fal · ${settings.providers.imageModel}`;
+		if (settings.providers.image === 'openrouter') return `OpenRouter · ${settings.providers.imageModel}`;
 		if (settings.providers.image === 'local') return `local · ${settings.providers.imageModel}`;
 		return 'placeholder';
 	});
+
 	const statusText = $derived.by(() => {
 		if (!settings) return '';
-		if (textLive && imageLive) return 'Both halves are live. Swap either source or model at any time — changes take effect on the next request without restarting the server.';
+		if (textLive && imageLive) {
+			return `Ideas run via ${textPlace} and renders via ${imagePlace}. Swap either source or model at any time — changes take effect on the next request, no restart needed.`;
+		}
 		if (!textLive && !imageLive) {
-			const wantedText =
-				textSource === 'openrouter'
-					? ' Paste an OpenRouter key below to activate it.'
-					: textSource === 'local'
-						? ' Start LM Studio (or your local server) below to activate it.'
-						: '';
-			const wantedImage =
-				imageSource === 'fal'
-					? ' Paste a fal key below to activate renders.'
-					: imageSource === 'local'
-						? ' Start your local image server below to activate renders.'
-						: '';
-			return `No active providers yet — analysis, ideas and renders use built-in placeholders. Ideas and renders are chosen separately; you can run one or both locally or with an API.${wantedText}${wantedImage}`;
+			const wantsOpenRouter = textSource === 'openrouter' || imageSource === 'openrouter';
+			if (!keySet) {
+				if (textSource === 'local' || imageSource === 'local') {
+					return wantsOpenRouter
+						? 'Demo mode — placeholders are standing in. Save one OpenRouter API key above for the halves set to OpenRouter, or start the local server you picked under Local servers.'
+						: 'Demo mode — placeholders are standing in until your local server is running. Check the Local servers section below (LM Studio on port 1234 by default).';
+				}
+				return 'Demo mode — both halves use built-in placeholders. Save one OpenRouter API key above to make ideas and renders live; the same key powers both.';
+			}
+			return 'Your OpenRouter key is saved, but both sources are set to Placeholder. Pick OpenRouter API for ideas, renders, or both to go live.';
 		}
 		if (textLive) {
-			return `Ideas are live via ${textPlace}; renders still use built-in placeholders. Switch renders to fal or a local image server below — or keep going in placeholder mode.`;
+			return `Ideas are live via ${textPlace}. Renders still use built-in placeholders — point renders at OpenRouter (your saved key works there too) or a local image server below.`;
 		}
-		return `Renders are live via ${imagePlace}; ideas still use built-in placeholders. Pick OpenRouter or a local model above to make analysis and branch ideas real.`;
+		return `Renders are live via ${imagePlace}. Ideas still use built-in placeholders — point ideas at OpenRouter (same key) or a local model below.`;
 	});
+
 	const textOptions = $derived<ModelOption[]>(
-		openrouterCatalog?.models ?? (settings ? [{ id: settings.defaults.textModel, name: settings.defaults.textModel }] : [])
+		openrouterCatalog?.models?.length
+			? openrouterCatalog.models
+			: settings
+				? [{ id: settings.defaults.textModel, name: settings.defaults.textModel }]
+				: []
 	);
 	const localTextOptions = $derived<ModelOption[]>(localTextCatalog?.models ?? []);
 	const imageOptions = $derived<ModelOption[]>(
-		falCatalog?.models ?? (settings ? [{ id: settings.defaults.imageModel, name: settings.defaults.imageModel }] : [])
+		imageCatalog?.models?.length
+			? imageCatalog.models
+			: settings
+				? [{ id: settings.defaults.imageModel, name: settings.defaults.imageModel }]
+				: []
 	);
 	const localImageOptions = $derived<ModelOption[]>(localImageCatalog?.models ?? []);
 
@@ -107,11 +118,16 @@
 		localTextBaseUrl = next.localTextBaseUrl;
 		localImageModel = next.localImageModel;
 		localImageBaseUrl = next.localImageBaseUrl;
+		if (!initialized) {
+			initialized = true;
+			localOpen = next.textSource === 'local' || next.imageSource === 'local';
+		}
 	}
 
 	async function load(): Promise<void> {
 		loaded = false;
 		loadError = '';
+		initialized = false;
 		try {
 			apply(await api.getSettings());
 		} catch (err) {
@@ -124,14 +140,14 @@
 	async function loadModels(): Promise<void> {
 		modelsLoading = true;
 		try {
-			const [openrouter, fal, localText, localImage] = await Promise.all([
+			const [openrouter, image, localText, localImage] = await Promise.all([
 				api.getModels('openrouter'),
-				api.getModels('fal'),
+				api.getModels('openrouter-image'),
 				api.getModels('local-text'),
 				api.getModels('local-image')
 			]);
 			openrouterCatalog = openrouter;
-			falCatalog = fal;
+			imageCatalog = image;
 			localTextCatalog = localText;
 			localImageCatalog = localImage;
 		} catch {
@@ -155,34 +171,58 @@
 		return status.source === 'env' ? `From env · ${status.masked}` : `Saved · ${status.masked}`;
 	}
 
-	function scheduleAutoSave(which: 'openrouter' | 'fal', delay = 300): void {
-		if (autoTimer) clearTimeout(autoTimer);
+	function setNotice(message: string): void {
+		notice = message;
+		error = '';
+		void tick().then(() => noticeEl?.scrollIntoView({ block: 'nearest' }));
+	}
+
+	function setError(message: string): void {
+		error = message;
+		notice = '';
+		void tick().then(() => noticeEl?.scrollIntoView({ block: 'nearest' }));
+	}
+
+	function clearAutoTimer(): void {
+		if (autoTimer) {
+			clearTimeout(autoTimer);
+			autoTimer = undefined;
+		}
+	}
+
+	function scheduleAutoSave(delay = 300): void {
+		clearAutoTimer();
 		autoTimer = setTimeout(() => {
 			autoTimer = undefined;
-			void autoSaveKey(which);
+			void autoSaveOpenRouterKey();
 		}, delay);
 	}
 
-	async function autoSaveKey(which: 'openrouter' | 'fal'): Promise<void> {
-		if (saving || clearing || !settings) return;
-		const raw = (which === 'openrouter' ? openrouterInput : falInput).trim();
+	async function autoSaveOpenRouterKey(): Promise<void> {
+		clearAutoTimer();
+		if (clearing || !settings) return;
+		const raw = openrouterInput.trim();
 		if (!raw) return;
+		if (saving) {
+			// A save is already in flight; retry once it is done if the field still holds a new key.
+			scheduleAutoSave(350);
+			return;
+		}
 		error = '';
 		notice = '';
 		saving = true;
 		try {
-			const next = await api.updateSettings(
-				which === 'openrouter' ? { openrouterApiKey: raw } : { falKey: raw }
-			);
+			const next = await api.updateSettings({ openrouterApiKey: raw });
 			apply(next);
-			if (which === 'openrouter') openrouterInput = '';
-			else falInput = '';
-			notice =
-				which === 'openrouter'
-					? 'OpenRouter key saved — ideas are live now, no restart needed.'
-					: 'fal key saved — renders are live now, no restart needed.';
+			openrouterInput = '';
+			const bothLive = next.providers.text !== 'mock' && next.providers.image !== 'mock';
+			setNotice(
+				bothLive
+					? 'OpenRouter key saved — ideas and renders now run live. No restart needed.'
+					: 'OpenRouter key saved. Any half set to OpenRouter activates immediately — no restart needed.'
+			);
 		} catch (err) {
-			error = errorMessage(err);
+			setError(errorMessage(err));
 		} finally {
 			saving = false;
 		}
@@ -190,16 +230,12 @@
 
 	async function save(event: SubmitEvent): Promise<void> {
 		event.preventDefault();
-		if (autoTimer) {
-			clearTimeout(autoTimer);
-			autoTimer = undefined;
-		}
-		if (saving || !settings) return;
+		clearAutoTimer();
+		if (saving || clearing || !settings) return;
 		error = '';
 		notice = '';
 		const patch: SettingsPatch = {};
 		if (openrouterInput.trim()) patch.openrouterApiKey = openrouterInput.trim();
-		if (falInput.trim()) patch.falKey = falInput.trim();
 		if (localTextKeyInput.trim()) patch.localTextApiKey = localTextKeyInput.trim();
 		if (localImageKeyInput.trim()) patch.localImageApiKey = localImageKeyInput.trim();
 		const desiredText = textModel.trim();
@@ -216,26 +252,25 @@
 		if (desiredLocalImageUrl !== settings.localImageBaseUrl) patch.localImageBaseUrl = desiredLocalImageUrl;
 
 		if (Object.keys(patch).length === 0) {
-			notice = 'Nothing changed.';
+			setNotice('Nothing changed.');
 			return;
 		}
 		saving = true;
 		try {
 			apply(await api.updateSettings(patch));
 			openrouterInput = '';
-			falInput = '';
 			localTextKeyInput = '';
 			localImageKeyInput = '';
-			notice = 'Settings saved. New requests use them immediately — no restart needed.';
+			setNotice('Settings saved. New requests use them immediately — no restart needed.');
 		} catch (err) {
-			error = errorMessage(err);
+			setError(errorMessage(err));
 		} finally {
 			saving = false;
 		}
 	}
 
-	async function clearKey(which: 'openrouter' | 'fal' | 'local-text' | 'local-image'): Promise<void> {
-		if (clearing || saving) return;
+	async function clearKey(which: KeyWhich): Promise<void> {
+		if (clearing || saving || !settings) return;
 		error = '';
 		notice = '';
 		clearing = which;
@@ -243,64 +278,79 @@
 			const patch: SettingsPatch =
 				which === 'openrouter'
 					? { clearOpenRouterApiKey: true }
-					: which === 'fal'
-						? { clearFalKey: true }
-						: which === 'local-text'
-							? { clearLocalTextApiKey: true }
-							: { clearLocalImageApiKey: true };
-			apply(await api.updateSettings(patch));
-			notice =
-				which === 'openrouter'
-					? 'OpenRouter key removed from settings.'
-					: which === 'fal'
-						? 'fal key removed from settings.'
-						: which === 'local-text'
-							? 'Local text server key removed from settings.'
-							: 'Local image server key removed from settings.';
+					: which === 'local-text'
+						? { clearLocalTextApiKey: true }
+						: { clearLocalImageApiKey: true };
+			const next = await api.updateSettings(patch);
+			apply(next);
+			if (which === 'openrouter') {
+				const fallingBack = next.providers.text === 'mock' || next.providers.image === 'mock';
+				setNotice(
+					fallingBack
+						? 'OpenRouter key removed from settings. Anything set to OpenRouter falls back to placeholders until a key is saved again.'
+						: 'OpenRouter key removed from settings.'
+				);
+			} else if (which === 'local-text') {
+				setNotice('Local ideas server key removed from settings.');
+			} else {
+				setNotice('Local image server key removed from settings.');
+			}
 		} catch (err) {
-			error = errorMessage(err);
+			setError(errorMessage(err));
 		} finally {
 			clearing = '';
 		}
 	}
 
-	async function setTextProvider(next: 'openrouter' | 'local' | 'mock'): Promise<void> {
+	async function setTextProvider(next: Source): Promise<void> {
 		if (!settings || saving || clearing || settings.textSource === next) return;
 		error = '';
 		notice = '';
 		saving = true;
 		try {
-			apply(await api.updateSettings({ textProvider: next }));
-			notice =
+			const updated = await api.updateSettings({ textProvider: next });
+			apply(updated);
+			const hasKey = updated.openrouterApiKey.set;
+			if (next === 'local') localOpen = true;
+			setNotice(
 				next === 'local'
-					? 'Ideas now use the local model server. No restart needed.'
+					? 'Ideas now use the local model server. Takes effect on the next request.'
 					: next === 'openrouter'
-						? 'Ideas now use OpenRouter. No restart needed.'
-						: 'Ideas use built-in placeholders until you switch back.';
+						? hasKey
+							? 'Ideas now use OpenRouter. Takes effect on the next request.'
+							: 'Ideas source set to OpenRouter. Save an API key above to activate it — until then ideas use placeholders.'
+						: 'Ideas use built-in placeholders until you switch back.'
+			);
 			if (next === 'local') void loadModels();
 		} catch (err) {
-			error = errorMessage(err);
+			setError(errorMessage(err));
 		} finally {
 			saving = false;
 		}
 	}
 
-	async function setImageProvider(next: 'fal' | 'local' | 'mock'): Promise<void> {
+	async function setImageProvider(next: Source): Promise<void> {
 		if (!settings || saving || clearing || settings.imageSource === next) return;
 		error = '';
 		notice = '';
 		saving = true;
 		try {
-			apply(await api.updateSettings({ imageProvider: next }));
-			notice =
+			const updated = await api.updateSettings({ imageProvider: next });
+			apply(updated);
+			const hasKey = updated.openrouterApiKey.set;
+			if (next === 'local') localOpen = true;
+			setNotice(
 				next === 'local'
-					? 'Renders now use the local image server. No restart needed.'
-					: next === 'fal'
-						? 'Renders now use fal. No restart needed.'
-						: 'Renders use built-in placeholders until you switch back.';
-			if (next === 'fal' || next === 'local') void loadModels();
+					? 'Renders now use the local image server. Takes effect on the next request.'
+					: next === 'openrouter'
+						? hasKey
+							? 'Renders now use OpenRouter. Takes effect on the next request.'
+							: 'Renders source set to OpenRouter. Save an API key above to activate it — until then renders use placeholders.'
+						: 'Renders use built-in placeholders until you switch back.'
+			);
+			if (next === 'local') void loadModels();
 		} catch (err) {
-			error = errorMessage(err);
+			setError(errorMessage(err));
 		} finally {
 			saving = false;
 		}
@@ -322,338 +372,435 @@
 		</div>
 	</header>
 
-	<main class="mx-auto w-full max-w-3xl px-4 pb-24 pt-6 sm:px-6">
+	<main id="main" class="mx-auto w-full max-w-3xl px-4 pb-safe pt-6 sm:px-6">
 		{#if !loaded}
-			<div class="flex flex-col items-center gap-3 py-20 text-muted" role="status">
-				<Spinner size={22} />
-				<span class="text-sm">Loading settings…</span>
+			<div class="flex flex-col gap-5" role="status" aria-label="Loading settings">
+				<div class="card p-5">
+					<div class="shimmer h-3 w-24 rounded"></div>
+					<div class="shimmer mt-3 h-6 w-52 rounded"></div>
+					<div class="shimmer mt-4 h-11 w-full rounded-xl"></div>
+				</div>
+				<div class="card p-5">
+					<div class="shimmer h-3 w-32 rounded"></div>
+					<div class="shimmer mt-3 h-4 w-3/4 rounded"></div>
+				</div>
+				<span class="sr-only">Loading settings…</span>
 			</div>
 		{:else if loadError}
 			<div class="card flex max-w-md flex-col items-start gap-3 p-5" role="alert">
 				<p class="text-sm font-semibold text-cream">Could not load settings.</p>
 				<p class="text-sm text-danger">{loadError}</p>
-				<button class="btn btn-sm btn-primary" onclick={load}>Try again</button>
+				<button class="btn btn-primary" onclick={load}>Try again</button>
 			</div>
 		{:else if settings}
 			<div class="mb-6">
-				<p class="text-[11px] font-bold uppercase tracking-[0.16em] text-ember">AI connection</p>
+				<p class="eyebrow">AI connection</p>
 				<h1 class="display mt-1 text-5xl">Settings</h1>
 				<p class="mt-2 max-w-xl text-sm leading-relaxed text-muted">
-					Each half — chat/ideas and renders — can run through an API, a local model server, or built-in placeholders, independently. Keys stay on this machine in local SQLite and are never shown back in full.
+					One OpenRouter API key powers both halves — ideas and renders. Prefer local? Point either half at a local model
+					server, or leave it on placeholders. Keys stay on this machine in local SQLite and are never shown back in full.
 				</p>
 			</div>
 
-			<section class="card p-4" aria-label="Current provider status">
-				<div class="flex flex-wrap items-center gap-2">
-					<span class="chip {statusLabel === 'Live AI' ? 'chip-ok' : statusLabel === 'Partly live' ? 'chip-ember' : ''}">{statusLabel}</span>
-					<span class="chip {textLive ? 'chip-ok' : ''}">
-						Ideas: {textLive ? textPlace : 'placeholder'}
-					</span>
-					<span class="chip {imageLive ? 'chip-ok' : ''}">
-						Renders: {imageLive ? imagePlace : 'placeholder'}
-					</span>
-				</div>
-				<p class="mt-2 text-xs leading-relaxed text-faint">{statusText}</p>
-			</section>
-
-			<form class="mt-5 flex flex-col gap-5" onsubmit={save}>
-				<section class="card p-4">
-					<div class="flex flex-wrap items-center gap-2">
-						<h2 class="text-sm font-semibold text-cream">Chat / ideas — reads panels &amp; writes branch ideas</h2>
-						<span class="chip {textLive ? 'chip-ok' : ''} ml-auto">
-							{textLive ? (settings.providers.text === 'local' ? 'Local' : 'Live') : 'Placeholder'}
-						</span>
-					</div>
-					<p class="mt-1 text-xs leading-relaxed text-faint">
-						Choose an API, a local OpenAI-compatible server (LM Studio by default), or leave it on placeholders. Switching takes effect on the next request — no restart.
-					</p>
-					<div class="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Ideas source">
-						{#each textSources as [value, label] (value)}
-							<button
-								type="button"
-								class="btn btn-sm {textSource === value ? 'border-ember text-ember' : 'text-muted'}"
-								aria-pressed={textSource === value}
-								disabled={saving || clearing !== '' || settings.envLocked.text}
-								onclick={() => void setTextProvider(value)}
-							>
-								{label}
-							</button>
-						{/each}
+			<form class="flex flex-col gap-5" onsubmit={save}>
+				<section class="card card-key p-4 sm:p-5" aria-labelledby="openrouter-key-heading">
+					<div class="flex flex-wrap items-start justify-between gap-3">
+						<div class="min-w-0">
+							<p class="eyebrow">One key, both halves</p>
+							<h2 id="openrouter-key-heading" class="mt-1 text-base font-semibold text-cream">OpenRouter API key</h2>
+							<p class="mt-1 max-w-lg text-xs leading-relaxed text-muted">
+								Vision models read your panels and write branch ideas; image models render the next panels. The same key
+								powers both — save it here once.
+							</p>
+						</div>
+						<span class="chip {keySet ? 'chip-ok' : 'chip-ember'}">{keySet ? 'Key saved' : 'Not set'}</span>
 					</div>
 
-					{#if settings.envLocked.text}
-						<p class="mt-3 text-xs text-danger">TEXT_PROVIDER=mock is set in the server environment, so ideas stay on placeholders.</p>
-					{:else if textSource === 'openrouter'}
-						<label class="mt-4 block text-xs font-semibold text-muted" for="openrouter-key">OpenRouter API key</label>
+					<label class="mt-4 block text-xs font-semibold text-muted" for="openrouter-key">OpenRouter API key</label>
+					<div class="mt-1.5 flex flex-col gap-2 sm:flex-row">
 						<input
 							id="openrouter-key"
 							type="password"
-							class="field mt-1.5"
+							class="field min-w-0 flex-1"
 							autocomplete="off"
 							spellcheck="false"
 							placeholder={settings.openrouterApiKey.set ? settings.openrouterApiKey.masked : 'sk-or-v1-…'}
 							bind:value={openrouterInput}
-							disabled={saving}
-							onchange={() => scheduleAutoSave('openrouter')}
-							onpaste={() => scheduleAutoSave('openrouter', 250)}
+							disabled={saving || clearing !== ''}
+							onpaste={() => scheduleAutoSave(250)}
+							onblur={() => {
+								if (openrouterInput.trim()) void autoSaveOpenRouterKey();
+							}}
+							onkeydown={(event) => {
+								if (event.key === 'Enter') {
+									event.preventDefault();
+									void autoSaveOpenRouterKey();
+								}
+							}}
 						/>
-						<div class="mt-2 flex flex-wrap items-center gap-2">
-							<span class="text-xs {settings.openrouterApiKey.set ? 'text-natural' : 'text-faint'}">{sourceLabel(settings.openrouterApiKey)}</span>
-							{#if settings.openrouterApiKey.source === 'settings'}
-								<button
-									type="button"
-									class="btn btn-quiet btn-sm ml-auto"
-									disabled={saving || clearing !== ''}
-									onclick={() => clearKey('openrouter')}
-								>
-									{clearing === 'openrouter' ? 'Removing…' : 'Remove saved key'}
-								</button>
-							{/if}
-						</div>
-						{#if !settings.openrouterApiKey.set}
-							<p class="mt-2 text-xs text-faint">Paste a key and leave the field (or press Save settings) to activate OpenRouter ideas.</p>
-						{/if}
-					{:else if textSource === 'local'}
-						<label class="mt-4 block text-xs font-semibold text-muted" for="local-text-url">Local server base URL (OpenAI-compatible)</label>
-						<input
-							id="local-text-url"
-							type="url"
-							class="field mt-1.5"
-							spellcheck="false"
-							autocomplete="off"
-							placeholder="http://127.0.0.1:1234/v1"
-							bind:value={localTextBaseUrl}
-							disabled={saving}
-						/>
-						<label class="mt-3 block text-xs font-semibold text-muted" for="local-text-key">
-							API key <span class="font-normal text-faint">(optional — LM Studio doesn't need one)</span>
-						</label>
-						<input
-							id="local-text-key"
-							type="password"
-							class="field mt-1.5"
-							autocomplete="off"
-							spellcheck="false"
-							placeholder={settings.localTextApiKey.set ? settings.localTextApiKey.masked : 'leave empty for LM Studio'}
-							bind:value={localTextKeyInput}
-							disabled={saving}
-						/>
-						<div class="mt-2 flex flex-wrap items-center gap-2">
-							<span class="text-xs {settings.localTextApiKey.set ? 'text-natural' : 'text-faint'}">{sourceLabel(settings.localTextApiKey)}</span>
-							{#if settings.localTextApiKey.source === 'settings'}
-								<button
-									type="button"
-									class="btn btn-quiet btn-sm ml-auto"
-									disabled={saving || clearing !== ''}
-									onclick={() => clearKey('local-text')}
-								>
-									{clearing === 'local-text' ? 'Removing…' : 'Remove saved key'}
-								</button>
-							{/if}
-						</div>
-						<p class="mt-2 text-xs leading-relaxed text-faint">
-							Needs a vision-capable chat model loaded in LM Studio with its local server on (default port 1234). Pick a model below, or leave it on automatic to use the first loaded chat model.
-						</p>
-					{:else}
-						<p class="mt-3 text-xs leading-relaxed text-faint">
-							Ideas will use the built-in placeholder generator. Switch to OpenRouter API or Local model whenever you want real analysis.
-						</p>
-					{/if}
-				</section>
-
-				<section class="card p-4">
-					<div class="flex flex-wrap items-center gap-2">
-						<h2 class="text-sm font-semibold text-cream">Renders — draws the next comic panels</h2>
-						<span class="chip {imageLive ? 'chip-ok' : ''} ml-auto">
-							{imageLive ? (settings.providers.image === 'local' ? 'Local' : 'Live') : 'Placeholder'}
-						</span>
+						<button
+							type="button"
+							class="btn btn-primary shrink-0"
+							disabled={saving || clearing !== '' || !openrouterInput.trim()}
+							onclick={() => void autoSaveOpenRouterKey()}
+						>
+							{#if saving}<Spinner /> Saving…{:else}Save key{/if}
+						</button>
 					</div>
-					<p class="mt-1 text-xs leading-relaxed text-faint">
-						Choose fal, a local OpenAI-compatible image server, or placeholders. Switching takes effect on the next request — no restart.
-					</p>
-					<div class="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Render source">
-						{#each imageSources as [value, label] (value)}
+					<div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+						<span class="text-xs {settings.openrouterApiKey.set ? 'text-natural' : 'text-faint'}">
+							{sourceLabel(settings.openrouterApiKey)}
+						</span>
+						{#if settings.openrouterApiKey.source === 'settings'}
 							<button
 								type="button"
-								class="btn btn-sm {imageSource === value ? 'border-ember text-ember' : 'text-muted'}"
-								aria-pressed={imageSource === value}
-								disabled={saving || clearing !== '' || settings.envLocked.image}
-								onclick={() => void setImageProvider(value)}
+								class="btn btn-quiet ml-auto"
+								disabled={saving || clearing !== ''}
+								onclick={() => void clearKey('openrouter')}
 							>
-								{label}
+								{clearing === 'openrouter' ? 'Removing…' : 'Remove saved key'}
 							</button>
-						{/each}
-					</div>
-
-					{#if settings.envLocked.image}
-						<p class="mt-3 text-xs text-danger">IMAGE_PROVIDER=mock is set in the server environment, so renders stay on placeholders.</p>
-					{:else if imageSource === 'fal'}
-						<label class="mt-4 block text-xs font-semibold text-muted" for="fal-key">fal API key</label>
-						<input
-							id="fal-key"
-							type="password"
-							class="field mt-1.5"
-							autocomplete="off"
-							spellcheck="false"
-							placeholder={settings.falKey.set ? settings.falKey.masked : 'key id:secret'}
-							bind:value={falInput}
-							disabled={saving}
-							onchange={() => scheduleAutoSave('fal')}
-							onpaste={() => scheduleAutoSave('fal', 250)}
-						/>
-						<div class="mt-2 flex flex-wrap items-center gap-2">
-							<span class="text-xs {settings.falKey.set ? 'text-natural' : 'text-faint'}">{sourceLabel(settings.falKey)}</span>
-							{#if settings.falKey.source === 'settings'}
-								<button
-									type="button"
-									class="btn btn-quiet btn-sm ml-auto"
-									disabled={saving || clearing !== ''}
-									onclick={() => clearKey('fal')}
-								>
-									{clearing === 'fal' ? 'Removing…' : 'Remove saved key'}
-								</button>
-							{/if}
-						</div>
-						{#if !settings.falKey.set}
-							<p class="mt-2 text-xs text-faint">Paste a key and leave the field (or press Save settings) to activate fal renders.</p>
 						{/if}
-					{:else if imageSource === 'local'}
-						<label class="mt-4 block text-xs font-semibold text-muted" for="local-image-url">Local server base URL (OpenAI-compatible)</label>
-						<input
-							id="local-image-url"
-							type="url"
-							class="field mt-1.5"
-							spellcheck="false"
-							autocomplete="off"
-							placeholder="http://127.0.0.1:8080/v1"
-							bind:value={localImageBaseUrl}
-							disabled={saving}
-						/>
-						<label class="mt-3 block text-xs font-semibold text-muted" for="local-image-key">
-							API key <span class="font-normal text-faint">(optional — most local servers don't need one)</span>
-						</label>
-						<input
-							id="local-image-key"
-							type="password"
-							class="field mt-1.5"
-							autocomplete="off"
-							spellcheck="false"
-							placeholder={settings.localImageApiKey.set ? settings.localImageApiKey.masked : 'leave empty if no key'}
-							bind:value={localImageKeyInput}
-							disabled={saving}
-						/>
-						<div class="mt-2 flex flex-wrap items-center gap-2">
-							<span class="text-xs {settings.localImageApiKey.set ? 'text-natural' : 'text-faint'}">{sourceLabel(settings.localImageApiKey)}</span>
-							{#if settings.localImageApiKey.source === 'settings'}
-								<button
-									type="button"
-									class="btn btn-quiet btn-sm ml-auto"
-									disabled={saving || clearing !== ''}
-									onclick={() => clearKey('local-image')}
-								>
-									{clearing === 'local-image' ? 'Removing…' : 'Remove saved key'}
-								</button>
-							{/if}
-						</div>
-						<p class="mt-2 text-xs leading-relaxed text-faint">
-							Calls <code>/images/edits</code> with the source panel as an image upload — works with any OpenAI-compatible local image server (LocalAI and similar, or a proxy in front of ComfyUI/A1111). Models are read from <code>/models</code> when the server exposes it; a typed custom id still works.
-						</p>
-					{:else}
-						<p class="mt-3 text-xs leading-relaxed text-faint">
-							Renders will be built-in storyboard placeholders. Switch to fal API or Local model whenever you want real panel renders.
-						</p>
-					{/if}
-				</section>
-
-				<section class="card p-4">
-					<h2 class="text-sm font-semibold text-cream">Models</h2>
-					<p class="mt-1 text-xs leading-relaxed text-faint">
-						Type to filter the provider's model list by name or id, then pick one. The recommended default is at the top — no need to remember model ids. You can also type any custom id and choose "Use custom model id".
+					</div>
+					<p class="mt-2 text-xs leading-relaxed text-faint">
+						{#if keySet}
+							Auto-saves when you leave the field or press Enter. Paste a new key to replace the saved one.
+						{:else}
+							Paste a key and leave the field (or press Enter) to auto-save — no restart needed. One key unlocks both ideas
+							and renders.
+						{/if}
 					</p>
-					<div class="mt-4 grid gap-5 sm:grid-cols-2">
-						{#if textSource === 'openrouter'}
-							<ModelPicker
-								id="text-model"
-								label="Text / vision model (OpenRouter)"
-								bind:value={textModel}
-								defaultModel={settings.defaults.textModel}
-								models={textOptions}
-								loading={modelsLoading}
-								source={openrouterCatalog?.source}
-								warning={openrouterCatalog?.warning}
-								disabled={saving}
-							/>
-						{:else if textSource === 'local'}
-							<ModelPicker
-								id="local-text-model"
-								label="Local chat / vision model (LM Studio)"
-								bind:value={localTextModel}
-								defaultModel=""
-								models={localTextOptions}
-								loading={modelsLoading}
-								source={localTextCatalog?.source}
-								warning={localTextCatalog?.warning}
-								placeholder="Auto — first loaded chat model"
-								resetLabel="Use first loaded model"
-								disabled={saving}
-							/>
-						{:else}
-							<div class="rounded-xl border border-line-soft bg-ink-2/50 px-3 py-2.5 text-xs leading-relaxed text-faint">
-								Ideas are on placeholders — pick OpenRouter API or Local model above to choose a text/vision model.
-							</div>
-						{/if}
-						{#if imageSource === 'fal'}
-							<ModelPicker
-								id="image-model"
-								label="Image edit model (fal)"
-								bind:value={imageModel}
-								defaultModel={settings.defaults.imageModel}
-								models={imageOptions}
-								loading={modelsLoading}
-								source={falCatalog?.source}
-								warning={falCatalog?.warning}
-								disabled={saving}
-							/>
-						{:else if imageSource === 'local'}
-							<ModelPicker
-								id="local-image-model"
-								label="Local image edit model"
-								bind:value={localImageModel}
-								defaultModel=""
-								models={localImageOptions}
-								loading={modelsLoading}
-								source={localImageCatalog?.source}
-								warning={localImageCatalog?.warning}
-								placeholder="Auto — server default model"
-								resetLabel="Use server default"
-								disabled={saving}
-							/>
-						{:else}
-							<div class="rounded-xl border border-line-soft bg-ink-2/50 px-3 py-2.5 text-xs leading-relaxed text-faint">
-								Renders are on placeholders — pick fal API or Local model above to choose an image edit model.
-							</div>
-						{/if}
-					</div>
 				</section>
 
-				{#if error}
-					<div class="flex items-start justify-between gap-3 rounded-xl border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger" role="alert">
-						<span class="min-w-0 flex-1">{error}</span>
-						<button type="button" class="shrink-0 font-semibold underline underline-offset-2" onclick={() => (error = '')}>Dismiss</button>
+				<section class="card p-4 sm:p-5" aria-label="Current provider status">
+					<div class="flex flex-wrap items-center gap-2">
+						<h2 class="text-sm font-semibold text-cream">Right now</h2>
+						<span class="chip {statusLabel === 'Live AI' ? 'chip-ok' : statusLabel === 'Partly live' ? 'chip-ember' : ''}">
+							{statusLabel}
+						</span>
+						<span class="chip {textLive ? 'chip-ok' : ''}">Ideas: {textLive ? textPlace : 'placeholder'}</span>
+						<span class="chip {imageLive ? 'chip-ok' : ''}">Renders: {imageLive ? imagePlace : 'placeholder'}</span>
+					</div>
+					<p class="mt-2 text-xs leading-relaxed text-muted">{statusText}</p>
+				</section>
+
+				{#if error || notice}
+					<div class="flex flex-col gap-3" bind:this={noticeEl}>
+						{#if error}
+							<div class="notice notice-error" role="alert">
+								<span class="min-w-0 flex-1">{error}</span>
+								<button type="button" class="notice-action" onclick={() => (error = '')}>Dismiss</button>
+							</div>
+						{/if}
+						{#if notice}
+							<div class="notice notice-ok" role="status" aria-live="polite">
+								<span class="min-w-0 flex-1">{notice}</span>
+								<button type="button" class="notice-action" onclick={() => (notice = '')}>Dismiss</button>
+							</div>
+						{/if}
 					</div>
 				{/if}
-				{#if notice}
-					<div class="flex items-start justify-between gap-3 rounded-xl border border-line bg-surface px-3 py-2 text-sm text-muted" role="status">
-						<span class="min-w-0 flex-1">{notice}</span>
-						<button type="button" class="shrink-0 font-semibold underline underline-offset-2" onclick={() => (notice = '')}>Dismiss</button>
+
+				<div class="grid gap-5 md:grid-cols-2">
+					<section class="card flex flex-col p-4 sm:p-5" aria-labelledby="ideas-source-heading">
+						<div class="flex flex-wrap items-center gap-2">
+							<h2 id="ideas-source-heading" class="text-sm font-semibold text-cream">Ideas &amp; vision</h2>
+							<span class="chip {textLive ? 'chip-ok' : ''} ml-auto">
+								{textLive ? (settings.providers.text === 'local' ? 'Local' : 'OpenRouter') : 'Placeholder'}
+							</span>
+						</div>
+						<p class="mt-1 text-xs leading-relaxed text-faint">
+							Reads your panel — characters, setting, mood — and writes Natural, Drama and Twist options.
+						</p>
+						<div class="seg mt-3 self-start" role="group" aria-label="Ideas source">
+							{#each sources as [value, label] (value)}
+								<button
+									type="button"
+									class="seg-btn"
+									aria-pressed={textSource === value}
+									disabled={saving || clearing !== '' || settings.envLocked.text}
+									onclick={() => void setTextProvider(value)}
+								>
+									{label}
+								</button>
+							{/each}
+						</div>
+
+						{#if settings.envLocked.text}
+							<p class="notice notice-error mt-3 text-xs" role="note">
+								TEXT_PROVIDER=mock is set in the server environment, so ideas stay on placeholders.
+							</p>
+						{:else if textSource === 'openrouter'}
+							<div class="mt-4">
+								<ModelPicker
+									id="text-model"
+									label="Ideas model (OpenRouter)"
+									bind:value={textModel}
+									defaultModel={settings.defaults.textModel}
+									models={textOptions}
+									loading={modelsLoading}
+									source={openrouterCatalog?.source}
+									warning={openrouterCatalog?.warning}
+									disabled={saving}
+								/>
+							</div>
+							{#if !settings.openrouterApiKey.set}
+								<p class="mt-2 text-xs leading-relaxed text-faint">
+									No key yet — ideas stay on placeholders until you save one above. The key activates this source
+									automatically.
+								</p>
+							{/if}
+						{:else if textSource === 'local'}
+							<p class="mt-3 text-xs leading-relaxed text-faint">
+								Using your local server{localTextModel ? ` · model ${localTextModel}` : ' · automatic first loaded chat model'}.
+								Base URL, optional key and model live in
+								<button
+									type="button"
+									class="font-semibold text-ember underline underline-offset-2"
+									onclick={() => (localOpen = true)}
+								>
+									Local servers
+								</button>.
+							</p>
+						{:else}
+							<p class="mt-3 text-xs leading-relaxed text-faint">
+								Ideas use the built-in placeholder generator. Switch to OpenRouter API or Local model whenever you want real
+								vision analysis.
+							</p>
+						{/if}
+					</section>
+
+					<section class="card flex flex-col p-4 sm:p-5" aria-labelledby="renders-source-heading">
+						<div class="flex flex-wrap items-center gap-2">
+							<h2 id="renders-source-heading" class="text-sm font-semibold text-cream">Renders</h2>
+							<span class="chip {imageLive ? 'chip-ok' : ''} ml-auto">
+								{imageLive ? (settings.providers.image === 'local' ? 'Local' : 'OpenRouter') : 'Placeholder'}
+							</span>
+						</div>
+						<p class="mt-1 text-xs leading-relaxed text-faint">
+							Draws the next comic panel from your chosen branch — square panels or tall webtoon strips.
+						</p>
+						<div class="seg mt-3 self-start" role="group" aria-label="Renders source">
+							{#each sources as [value, label] (value)}
+								<button
+									type="button"
+									class="seg-btn"
+									aria-pressed={imageSource === value}
+									disabled={saving || clearing !== '' || settings.envLocked.image}
+									onclick={() => void setImageProvider(value)}
+								>
+									{label}
+								</button>
+							{/each}
+						</div>
+
+						{#if settings.envLocked.image}
+							<p class="notice notice-error mt-3 text-xs" role="note">
+								IMAGE_PROVIDER=mock is set in the server environment, so renders stay on placeholders.
+							</p>
+						{:else if imageSource === 'openrouter'}
+							<div class="mt-4">
+								<ModelPicker
+									id="image-model"
+									label="Render model (OpenRouter)"
+									bind:value={imageModel}
+									defaultModel={settings.defaults.imageModel}
+									models={imageOptions}
+									loading={modelsLoading}
+									source={imageCatalog?.source}
+									warning={imageCatalog?.warning}
+									disabled={saving}
+								/>
+							</div>
+							{#if !settings.openrouterApiKey.set}
+								<p class="mt-2 text-xs leading-relaxed text-faint">
+									No key yet — renders stay on placeholders until you save one above. The same key activates this source
+									automatically.
+								</p>
+							{/if}
+						{:else if imageSource === 'local'}
+							<p class="mt-3 text-xs leading-relaxed text-faint">
+								Using your local image server{localImageModel ? ` · model ${localImageModel}` : ' · server default model'}.
+								Base URL, optional key and model live in
+								<button
+									type="button"
+									class="font-semibold text-ember underline underline-offset-2"
+									onclick={() => (localOpen = true)}
+								>
+									Local servers
+								</button>.
+							</p>
+						{:else}
+							<p class="mt-3 text-xs leading-relaxed text-faint">
+								Renders use built-in storyboard placeholders. Switch to OpenRouter API or Local model whenever you want real
+								panel renders.
+							</p>
+						{/if}
+					</section>
+				</div>
+
+				<details class="card overflow-hidden" bind:open={localOpen}>
+					<summary class="flex cursor-pointer list-none flex-wrap items-center gap-2 px-4 py-3 sm:px-5 [&::-webkit-details-marker]:hidden">
+						<span
+							class="inline-block text-xs text-faint transition-transform duration-150 {localOpen ? 'rotate-90' : ''}"
+							aria-hidden="true"
+						>
+							▸
+						</span>
+						<span class="text-sm font-semibold text-cream">Local servers</span>
+						<span class="chip">
+							{textSource === 'local' || imageSource === 'local' ? 'In use' : 'Optional'}
+						</span>
+						<span class="ml-auto text-xs text-faint">{localOpen ? 'Hide' : 'LM Studio &amp; local image servers'}</span>
+					</summary>
+					<div class="border-t border-line-soft px-4 pb-4 pt-4 sm:px-5">
+						<p class="text-xs leading-relaxed text-faint">
+							Point either half at an OpenAI-compatible server on this machine. Leave the optional API key empty for LM Studio
+							and most local servers. Type to filter the model list, or type any custom id and choose “Use custom model id”.
+						</p>
+						<div class="mt-4 grid gap-6 md:grid-cols-2">
+							<div class="min-w-0" role="group" aria-labelledby="local-text-heading">
+								<h3 id="local-text-heading" class="eyebrow text-muted">Ideas server</h3>
+								<label class="mt-3 block text-xs font-semibold text-muted" for="local-text-url">
+									Base URL (OpenAI-compatible)
+								</label>
+								<input
+									id="local-text-url"
+									type="url"
+									class="field mt-1.5"
+									spellcheck="false"
+									autocomplete="off"
+									placeholder="http://127.0.0.1:1234/v1"
+									bind:value={localTextBaseUrl}
+									disabled={saving}
+								/>
+								<label class="mt-3 block text-xs font-semibold text-muted" for="local-text-key">
+									API key <span class="font-normal text-faint">(optional — LM Studio doesn't need one)</span>
+								</label>
+								<input
+									id="local-text-key"
+									type="password"
+									class="field mt-1.5"
+									autocomplete="off"
+									spellcheck="false"
+									placeholder={settings.localTextApiKey.set
+										? settings.localTextApiKey.masked
+										: 'leave empty for LM Studio'}
+									bind:value={localTextKeyInput}
+									disabled={saving}
+								/>
+								<div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+									<span class="text-xs {settings.localTextApiKey.set ? 'text-natural' : 'text-faint'}">
+										{sourceLabel(settings.localTextApiKey)}
+									</span>
+									{#if settings.localTextApiKey.source === 'settings'}
+										<button
+											type="button"
+											class="btn btn-quiet ml-auto"
+											disabled={saving || clearing !== ''}
+											onclick={() => void clearKey('local-text')}
+										>
+											{clearing === 'local-text' ? 'Removing…' : 'Remove saved key'}
+										</button>
+									{/if}
+								</div>
+								<div class="mt-3">
+									<ModelPicker
+										id="local-text-model"
+										label="Local chat / vision model (LM Studio)"
+										bind:value={localTextModel}
+										defaultModel=""
+										models={localTextOptions}
+										loading={modelsLoading}
+										source={localTextCatalog?.source}
+										warning={localTextCatalog?.warning}
+										placeholder="Auto — first loaded chat model"
+										resetLabel="Use first loaded model"
+										disabled={saving}
+									/>
+								</div>
+								<p class="mt-2 text-xs leading-relaxed text-faint">
+									Needs a vision-capable chat model loaded in LM Studio with its local server on (default port 1234). Leave
+									the model on automatic to use the first loaded chat model.
+								</p>
+							</div>
+
+							<div class="min-w-0 border-t border-line-soft pt-4 md:border-l md:border-t-0 md:pl-6 md:pt-0" role="group" aria-labelledby="local-image-heading">
+								<h3 id="local-image-heading" class="eyebrow text-muted">Renders server</h3>
+								<label class="mt-3 block text-xs font-semibold text-muted" for="local-image-url">
+									Base URL (OpenAI-compatible)
+								</label>
+								<input
+									id="local-image-url"
+									type="url"
+									class="field mt-1.5"
+									spellcheck="false"
+									autocomplete="off"
+									placeholder="http://127.0.0.1:8080/v1"
+									bind:value={localImageBaseUrl}
+									disabled={saving}
+								/>
+								<label class="mt-3 block text-xs font-semibold text-muted" for="local-image-key">
+									API key <span class="font-normal text-faint">(optional — most local servers don't need one)</span>
+								</label>
+								<input
+									id="local-image-key"
+									type="password"
+									class="field mt-1.5"
+									autocomplete="off"
+									spellcheck="false"
+									placeholder={settings.localImageApiKey.set
+										? settings.localImageApiKey.masked
+										: 'leave empty if no key'}
+									bind:value={localImageKeyInput}
+									disabled={saving}
+								/>
+								<div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+									<span class="text-xs {settings.localImageApiKey.set ? 'text-natural' : 'text-faint'}">
+										{sourceLabel(settings.localImageApiKey)}
+									</span>
+									{#if settings.localImageApiKey.source === 'settings'}
+										<button
+											type="button"
+											class="btn btn-quiet ml-auto"
+											disabled={saving || clearing !== ''}
+											onclick={() => void clearKey('local-image')}
+										>
+											{clearing === 'local-image' ? 'Removing…' : 'Remove saved key'}
+										</button>
+									{/if}
+								</div>
+								<div class="mt-3">
+									<ModelPicker
+										id="local-image-model"
+										label="Local image edit model"
+										bind:value={localImageModel}
+										defaultModel=""
+										models={localImageOptions}
+										loading={modelsLoading}
+										source={localImageCatalog?.source}
+										warning={localImageCatalog?.warning}
+										placeholder="Auto — server default model"
+										resetLabel="Use server default"
+										disabled={saving}
+									/>
+								</div>
+								<p class="mt-2 text-xs leading-relaxed text-faint">
+									Calls <code>/images/edits</code> with the source panel as an image upload — works with any OpenAI-compatible
+									local image server (LocalAI and similar, or a proxy in front of ComfyUI/A1111). Models are read from
+									<code>/models</code> when the server exposes it; a typed custom id still works.
+								</p>
+							</div>
+						</div>
 					</div>
-				{/if}
+				</details>
 
 				<div class="flex flex-wrap items-center gap-3">
 					<button type="submit" class="btn btn-primary btn-lg" disabled={saving || clearing !== ''}>
 						{#if saving}<Spinner /> Saving…{:else}Save settings{/if}
 					</button>
-					<a href="/" class="btn btn-quiet btn-sm">Back to stories</a>
+					<a href="/" class="btn btn-quiet">Back to stories</a>
+					<span class="ml-auto text-xs text-faint">Changes apply on the next request.</span>
 				</div>
 			</form>
 		{/if}

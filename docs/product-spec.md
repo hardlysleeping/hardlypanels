@@ -15,7 +15,7 @@ Upload a comic panel, let a vision model read the scene and script three ways th
    "Branch from this" sets a render's panel current without generating ideas; "Rerender" retries with the stored prompt; "Edit prompt" rewrites the prompt for a single idea.
 7. **Go back / fork anywhere** — breadcrumb chips, the **Decision timeline**, the **Story canvas** and the branch-history list let you focus any earlier panel, fork it forward or backward, and take a different turn. Nothing is discarded; siblings remain as alternate links with their own renders.
 8. **Preview and read** — every panel image opens a full-size lightbox with fit/zoom and keyboard navigation; the **Reader** (`/p/<id>/read`) scrolls through the chosen path as one continuous comic. In vertical-strip format it stacks panels seamlessly and offers a **Download stitched strip (.png)** export; panel notes stay available under a collapsible "Panel notes".
-9. **Settings** — `/settings` (linked from every header) saves OpenRouter/fal keys, local server URLs/models, provider sources and model ids server-side; keys are masked and take effect immediately without a restart.
+9. **Settings** — `/settings` (linked from every header) saves the single **OpenRouter API key** that powers ideas (vision) and renders (image) together, plus local server URLs/models/keys, provider sources and model ids server-side; keys are masked and take effect immediately without a restart.
 
 ## Story continuity & consistency
 - **Story bible** (per project, editable in the workspace, stored server-side): `stylePrompt` (locked art style description) and `cast` (recurring character descriptions: hair, age, build, outfit, distinguishing traits). Included in every branch-idea prompt and every render prompt.
@@ -33,7 +33,7 @@ Upload a comic panel, let a vision model read the scene and script three ways th
   - **Decision timeline**: horizontal step cards along the current path with markers; tap to preview, jump to a panel, or open the Reader.
   - **Story canvas**: pan/zoom horizontal branching board (Detroit: Become Human style) with panel thumbnails as nodes, solid canonical chain edges, dashed alternate forks coloured by branch type, current panel highlighted; "List view" details preserves the indented branch history tree.
 - **Reader `/p/[id]/read`** — chosen path in order with captions, branch tags and lightbox; vertical-strip format shows a seamless tall stack plus "Download stitched strip (.png)"; step texts under "Panel notes".
-- **Settings `/settings`** — OpenRouter and fal key fields (masked when saved), remove saved key, provider source switches (API/local/placeholder per half), local server URLs/models/keys, model overrides, env-locked notices.
+- **Settings `/settings`** — one prominent OpenRouter API key field (one key powers ideas and renders; masked when saved), remove saved key, provider source switches (OpenRouter API / local / placeholder per half), local server URLs/models/keys under a collapsible Local servers section, model overrides, env-locked notices.
 
 ## Mobile-first UX requirements met
 - Single column on phones, ideas 3-up only from `sm:`, renders 2-up from `sm:` and 3-up from `lg:`.

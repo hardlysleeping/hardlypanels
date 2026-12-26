@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { Hono } from 'hono';
@@ -63,6 +64,40 @@ function uploadForm(bytes: Buffer, type = 'image/png', name = 'panel.png', note?
 	form.set('image', new File([bytes], name, { type }));
 	if (note) form.set('note', note);
 	return form;
+}
+
+async function listenStub(server: http.Server): Promise<string> {
+	await new Promise<void>((resolve, reject) => {
+		server.once('error', reject);
+		server.listen(0, '127.0.0.1', () => resolve());
+	});
+	const address = server.address();
+	if (!address || typeof address === 'string') throw new Error('Stub server did not bind a port');
+	return `http://127.0.0.1:${address.port}`;
+}
+
+async function closeStub(server: http.Server): Promise<void> {
+	await new Promise<void>((resolve, reject) => {
+		server.close((err) => (err ? reject(err) : resolve()));
+		server.closeAllConnections?.();
+	});
+}
+
+function readRequestJson(req: http.IncomingMessage): Promise<Record<string, unknown> | null> {
+	return new Promise((resolve) => {
+		const chunks: Buffer[] = [];
+		req.on('data', (chunk: Buffer) => chunks.push(chunk));
+		req.on('end', () => {
+			const raw = Buffer.concat(chunks).toString('utf8');
+			if (!raw.trim()) return resolve(null);
+			try {
+				const parsed = JSON.parse(raw);
+				resolve(parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null);
+			} catch {
+				resolve(null);
+			}
+		});
+	});
 }
 
 test('health reports demo providers when using mocks', async () => {
@@ -420,7 +455,7 @@ test('selecting a pending render is refused with 409', async () => {
 });
 
 
-test('settings: keys are masked, saved to SQLite, and switch providers live without a restart', async () => {
+test('settings: one OpenRouter key activates ideas and renders, keys are masked, and fal normalizes to openrouter', async () => {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hardlypanels-settings-'));
 	const localCtx = createContext(resolveConfig({ HARDLYPANELS_DATA_DIR: dir }));
 	const localApp = createApp(localCtx);
@@ -429,9 +464,15 @@ test('settings: keys are masked, saved to SQLite, and switch providers live with
 		assert.equal(res.status, 200);
 		let view = await json<SettingsResponse>(res);
 		assert.equal(view.providers.demo, true);
+		assert.equal(view.providers.text, 'mock');
+		assert.equal(view.providers.image, 'mock');
 		assert.deepEqual(view.openrouterApiKey, { set: false, masked: '', source: 'none' });
-		assert.deepEqual(view.falKey, { set: false, masked: '', source: 'none' });
+		assert.equal('falKey' in (view as unknown as Record<string, unknown>), false);
+		assert.equal(view.defaults.textModel, 'google/gemini-2.5-flash-lite');
+		assert.equal(view.defaults.imageModel, 'google/gemini-3.1-flash-lite-image');
 		assert.equal(view.textModel, view.defaults.textModel);
+		assert.equal(view.imageModel, view.defaults.imageModel);
+		assert.equal(view.imageSource, 'mock');
 		assert.deepEqual(view.envLocked, { text: false, image: false });
 
 		// env-pinned mock providers are reported as locked and cannot go live
@@ -440,35 +481,35 @@ test('settings: keys are masked, saved to SQLite, and switch providers live with
 		assert.deepEqual(pinned.envLocked, { text: true, image: true });
 
 		const openrouterKey = 'sk-or-v1-test-secret-1234567890';
-		const falKey = 'fal-test-key-abcdef-9876543210';
 		res = await localApp.request('/api/settings', {
 			method: 'PUT',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ openrouterApiKey: openrouterKey, falKey, textModel: 'acme/text-model' })
+			body: JSON.stringify({ openrouterApiKey: openrouterKey, textModel: 'acme/text-model' })
 		});
 		assert.equal(res.status, 200);
 		view = await json<SettingsResponse>(res);
 		assert.equal(view.providers.text, 'openrouter');
-		assert.equal(view.providers.image, 'fal');
+		assert.equal(view.providers.image, 'openrouter');
 		assert.equal(view.providers.demo, false);
 		assert.equal(view.providers.textModel, 'acme/text-model');
 		assert.equal(view.textModel, 'acme/text-model');
+		assert.equal(view.imageSource, 'openrouter');
 		assert.equal(view.openrouterApiKey.set, true);
 		assert.equal(view.openrouterApiKey.source, 'settings');
-		assert.equal(view.falKey.source, 'settings');
 		// the full secret never comes back over the API
 		assert.ok(view.openrouterApiKey.masked.length > 0);
 		assert.ok(!view.openrouterApiKey.masked.includes(openrouterKey));
-		assert.ok(!view.falKey.masked.includes(falKey));
 		assert.ok(view.openrouterApiKey.masked.startsWith('sk-o'));
 		assert.ok(view.openrouterApiKey.masked.endsWith('7890'));
+		assert.equal('falKey' in (view as unknown as Record<string, unknown>), false);
 
 		// health reflects the live providers immediately
 		res = await localApp.request('/api/health');
 		const health = await json<HealthResponse>(res);
 		assert.equal(health.providers.text, 'openrouter');
-		assert.equal(health.providers.image, 'fal');
+		assert.equal(health.providers.image, 'openrouter');
 		assert.equal(health.providers.textModel, 'acme/text-model');
+		assert.equal(health.providers.imageModel, view.defaults.imageModel);
 		assert.equal(health.providers.demo, false);
 
 		// persisted across a fresh context on the same data dir
@@ -476,6 +517,7 @@ test('settings: keys are masked, saved to SQLite, and switch providers live with
 		try {
 			const persisted = reopened.settings.view();
 			assert.equal(persisted.providers.text, 'openrouter');
+			assert.equal(persisted.providers.image, 'openrouter');
 			assert.equal(persisted.openrouterApiKey.source, 'settings');
 		} finally {
 			reopened.db.close();
@@ -491,7 +533,7 @@ test('settings: keys are masked, saved to SQLite, and switch providers live with
 		view = await json<SettingsResponse>(res);
 		assert.equal(view.textSource, 'local');
 		assert.equal(view.providers.text, 'local');
-		assert.equal(view.providers.image, 'fal');
+		assert.equal(view.providers.image, 'openrouter');
 		assert.equal(view.providers.textModel, 'auto');
 		assert.equal(view.localTextBaseUrl, 'http://127.0.0.1:1234/v1');
 		assert.equal(view.providers.demo, false);
@@ -524,16 +566,41 @@ test('settings: keys are masked, saved to SQLite, and switch providers live with
 		});
 		assert.equal(res.status, 400);
 
+		// legacy fal clients are ignored/normalized rather than erroring
 		res = await localApp.request('/api/settings', {
 			method: 'PUT',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ imageProvider: 'fal', localImageModel: '' })
+			body: JSON.stringify({
+				imageProvider: 'fal',
+				imageModel: '',
+				localImageModel: '',
+				falKey: 'legacy-fal-key',
+				clearFalKey: false
+			})
 		});
 		assert.equal(res.status, 200);
 		view = await json<SettingsResponse>(res);
-		assert.equal(view.providers.image, 'fal');
+		assert.equal(view.imageSource, 'openrouter');
+		assert.equal(view.providers.image, 'openrouter');
 		assert.equal(view.providers.imageModel, view.defaults.imageModel);
-		assert.equal(view.imageSource, 'fal');
+		assert.equal(view.providers.imageModel, 'google/gemini-3.1-flash-lite-image');
+
+		// an old client sending only legacy fal fields is a harmless no-op
+		res = await localApp.request('/api/settings', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ falKey: 'legacy-fal-key', clearFalKey: true })
+		});
+		assert.equal(res.status, 200);
+		view = await json<SettingsResponse>(res);
+		assert.equal(view.imageSource, 'openrouter');
+		assert.equal(view.providers.image, 'openrouter');
+
+		// a legacy stored row image_provider='fal' also resolves as openrouter
+		localCtx.repo.setSetting('image_provider', 'fal', new Date().toISOString());
+		const legacyView = localCtx.settings.view();
+		assert.equal(legacyView.imageSource, 'openrouter');
+		assert.equal(legacyView.providers.image, 'openrouter');
 
 		res = await localApp.request('/api/settings', {
 			method: 'PUT',
@@ -542,6 +609,7 @@ test('settings: keys are masked, saved to SQLite, and switch providers live with
 		});
 		assert.equal(res.status, 200);
 
+		// clearing the single OpenRouter key returns both halves to mock
 		res = await localApp.request('/api/settings', {
 			method: 'PUT',
 			headers: { 'content-type': 'application/json' },
@@ -550,9 +618,10 @@ test('settings: keys are masked, saved to SQLite, and switch providers live with
 		assert.equal(res.status, 200);
 		view = await json<SettingsResponse>(res);
 		assert.equal(view.providers.text, 'mock');
-		assert.equal(view.providers.image, 'fal');
+		assert.equal(view.providers.image, 'mock');
 		assert.equal(view.providers.demo, true);
 		assert.equal(view.textModel, view.defaults.textModel);
+		assert.equal(view.imageModel, view.defaults.imageModel);
 		assert.deepEqual(view.openrouterApiKey, { set: false, masked: '', source: 'none' });
 
 		res = await localApp.request('/api/settings', {
@@ -706,17 +775,6 @@ test('models: catalog route validates provider, filters live lists, and falls ba
 					{ status: 200, headers: { 'content-type': 'application/json' } }
 				);
 			}
-			if (url.includes('api.fal.ai')) {
-				return new Response(
-					JSON.stringify({
-						models: [
-							{ endpoint_id: 'acme/edit', metadata: { display_name: 'Acme Edit', category: 'image-to-image', status: 'active' } },
-							{ endpoint_id: 'acme/draft', metadata: { display_name: 'Acme Draft', category: 'image-to-image', status: 'deprecated' } }
-						]
-					}),
-					{ status: 200, headers: { 'content-type': 'application/json' } }
-				);
-			}
 			return new Response(
 				JSON.stringify({ data: [{ id: 'acme/local-vision' }, { id: 'text-embedding-nomic' }] }),
 				{ status: 200, headers: { 'content-type': 'application/json' } }
@@ -734,13 +792,9 @@ test('models: catalog route validates provider, filters live lists, and falls ba
 		assert.ok(!body.models.some((m) => m.id === 'acme/text-only'));
 
 		res = await localApp.request('/api/models?provider=fal');
-		assert.equal(res.status, 200);
-		body = await json<ModelsResponse>(res);
-		assert.equal(body.provider, 'fal');
-		assert.equal(body.source, 'live');
-		assert.ok(body.models.some((m) => m.id === 'acme/edit' && m.name === 'Acme Edit'));
-		assert.ok(body.models.some((m) => m.id === body.defaultModel));
-		assert.ok(!body.models.some((m) => m.id === 'acme/draft'));
+		assert.equal(res.status, 400);
+		const badProvider = (await res.json()) as { error: { message: string } };
+		assert.match(badProvider.error.message, /openrouter-image/);
 
 		res = await localApp.request('/api/models?provider=local-text');
 		assert.equal(res.status, 200);
@@ -777,6 +831,365 @@ test('models: catalog route validates provider, filters live lists, and falls ba
 		}
 	} finally {
 		localCtx.db.close();
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});
+
+test('models: openrouter-image catalog uses OPENROUTER_BASE_URL, filters reference-capable image models, and falls back', async () => {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hardlypanels-image-models-'));
+	const requests: string[] = [];
+	const server = http.createServer((req, res) => {
+		requests.push(`${req.method} ${req.url}`);
+		if (req.method === 'GET' && req.url === '/api/v1/images/models') {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(
+				JSON.stringify({
+					data: [
+						{
+							id: 'acme/image-edit',
+							name: 'Acme Image Edit',
+							architecture: { output_modalities: ['image'] },
+							supported_parameters: { input_references: { max: 2 } }
+						},
+						{
+							id: 'acme/text-only',
+							name: 'Acme Text Only',
+							architecture: { output_modalities: ['text'] },
+							supported_parameters: { input_references: { max: 2 } }
+						},
+						{
+							id: 'acme/no-refs',
+							name: 'Acme No Refs',
+							architecture: { output_modalities: ['image'] },
+							supported_parameters: { input_references: { max: 0 } }
+						},
+						{
+							id: 'acme/plain-image',
+							name: 'Acme Plain Image',
+							architecture: { output_modalities: ['image'] }
+						}
+					]
+				})
+			);
+			return;
+		}
+		res.writeHead(404);
+		res.end('not found');
+	});
+	const stubUrl = await listenStub(server);
+	const localCtx = createContext(
+		resolveConfig({ HARDLYPANELS_DATA_DIR: dir, OPENROUTER_BASE_URL: stubUrl })
+	);
+	const localApp = createApp(localCtx);
+	try {
+		let res = await localApp.request('/api/models?provider=openrouter-image');
+		assert.equal(res.status, 200);
+		const live = await json<ModelsResponse>(res);
+		assert.equal(live.provider, 'openrouter-image');
+		assert.equal(live.source, 'live');
+		assert.equal(live.defaultModel, 'google/gemini-3.1-flash-lite-image');
+		assert.ok(live.models.some((m) => m.id === 'acme/image-edit' && m.name === 'Acme Image Edit'));
+		assert.ok(live.models.some((m) => m.id === live.defaultModel), 'default model is always included');
+		assert.ok(!live.models.some((m) => m.id === 'acme/text-only'));
+		assert.ok(!live.models.some((m) => m.id === 'acme/no-refs'));
+		assert.ok(!live.models.some((m) => m.id === 'acme/plain-image'));
+		assert.deepEqual(requests, ['GET /api/v1/images/models']);
+
+		// offline catalog answers with the curated fallback list and a warning
+		localCtx.models = new ModelCatalogService(localCtx.config, (async () => {
+			throw new Error('offline');
+		}) as typeof fetch);
+		res = await localApp.request('/api/models?provider=openrouter-image');
+		assert.equal(res.status, 200);
+		const fallback = await json<ModelsResponse>(res);
+		assert.equal(fallback.provider, 'openrouter-image');
+		assert.equal(fallback.source, 'fallback');
+		assert.equal(fallback.defaultModel, 'google/gemini-3.1-flash-lite-image');
+		assert.ok(typeof fallback.warning === 'string' && fallback.warning.length > 0);
+		for (const id of [
+			'google/gemini-3.1-flash-lite-image',
+			'google/gemini-3.1-flash-image',
+			'google/gemini-2.5-flash-image',
+			'black-forest-labs/flux-3-image-klein',
+			'bytedance-seed/seedream-5-0-flash'
+		]) {
+			assert.ok(fallback.models.some((m) => m.id === id), `expected ${id} in fallback list`);
+		}
+	} finally {
+		localCtx.db.close();
+		await closeStub(server);
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});
+
+test('openrouter text provider and catalog use OPENROUTER_BASE_URL with /api/v1 paths', async () => {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hardlypanels-openrouter-base-'));
+	const requests: Array<{ url: string; authorization?: string; body: Record<string, unknown> | null }> = [];
+	const server = http.createServer((req, res) => {
+		void readRequestJson(req).then((body) => {
+			requests.push({ url: req.url ?? '', authorization: req.headers.authorization, body });
+			if (req.method === 'GET' && req.url === '/api/v1/models') {
+				res.writeHead(200, { 'content-type': 'application/json' });
+				res.end(
+					JSON.stringify({
+						data: [
+							{
+								id: 'stub/vision',
+								name: 'Stub Vision',
+								architecture: { input_modalities: ['image'], output_modalities: ['text'] }
+							}
+						]
+					})
+				);
+				return;
+			}
+			if (req.method === 'POST' && req.url === '/api/v1/chat/completions') {
+				res.writeHead(200, { 'content-type': 'application/json' });
+				res.end(
+					JSON.stringify({
+						choices: [
+							{
+								message: {
+									content: JSON.stringify({
+										characters: ['Mira'],
+										setting: 'roof',
+										visible_actions: 'stands',
+										emotional_state: 'calm',
+										style: 'ink',
+										camera: 'wide',
+										continuity_notes: 'same',
+										likely_story_context: 'next'
+									})
+								}
+							}
+						]
+					})
+				);
+				return;
+			}
+			res.writeHead(404);
+			res.end('not found');
+		});
+	});
+	const stubUrl = await listenStub(server);
+	try {
+		const config = resolveConfig({
+			HARDLYPANELS_DATA_DIR: dir,
+			OPENROUTER_API_KEY: 'sk-or-test-base-url',
+			OPENROUTER_BASE_URL: stubUrl
+		});
+		const provider = createTextProvider(config);
+		assert.equal(provider.name, 'openrouter');
+		const summary = await provider.analyze({ imageDataUrl: 'data:image/png;base64,AAAA' });
+		assert.equal(summary.setting, 'roof');
+		const chat = requests.find((r) => r.url === '/api/v1/chat/completions');
+		assert.ok(chat, 'expected a chat completion at /api/v1/chat/completions');
+		assert.equal(chat!.authorization, 'Bearer sk-or-test-base-url');
+		assert.equal(chat!.body?.model, 'google/gemini-2.5-flash-lite');
+
+		const catalog = await new ModelCatalogService(config).get('openrouter');
+		assert.equal(catalog.source, 'live');
+		assert.ok(catalog.models.some((m) => m.id === 'stub/vision'));
+		assert.ok(requests.some((r) => r.url === '/api/v1/models'));
+	} finally {
+		await closeStub(server);
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});
+
+test('openrouter image provider through the app: sends references/aspect to the stub, saves PNGs, records cost, and reports 402', async () => {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hardlypanels-openrouter-image-'));
+	const requests: Array<{
+		method?: string;
+		url: string;
+		authorization?: string;
+		body: Record<string, unknown> | null;
+	}> = [];
+	let failWith402 = false;
+	const server = http.createServer((req, res) => {
+		void (async () => {
+			try {
+				const body = req.method === 'POST' ? await readRequestJson(req) : null;
+				requests.push({ method: req.method, url: req.url ?? '', authorization: req.headers.authorization, body });
+				if (req.method !== 'POST' || req.url !== '/api/v1/images') {
+					res.writeHead(404);
+					res.end('not found');
+					return;
+				}
+				if (failWith402) {
+					res.writeHead(402, { 'content-type': 'application/json' });
+					res.end(JSON.stringify({ error: { message: `no credits for sk-or-test-image-key data:image/png;base64,AAAA` } }));
+					return;
+				}
+				res.writeHead(200, { 'content-type': 'application/json' });
+				res.end(
+					JSON.stringify({
+						data: [{ b64_json: PNG_1X1.toString('base64') }],
+						usage: { cost: 0.0123 }
+					})
+				);
+			} catch (err) {
+				res.writeHead(500);
+				res.end(String(err));
+			}
+		})();
+	});
+	const stubUrl = await listenStub(server);
+	const localCtx = createContext(
+		resolveConfig({
+			HARDLYPANELS_DATA_DIR: dir,
+			OPENROUTER_API_KEY: 'sk-or-test-image-key',
+			OPENROUTER_BASE_URL: stubUrl,
+			TEXT_PROVIDER: 'mock',
+			IMAGE_PROVIDER: 'openrouter',
+			IMAGE_MODEL: 'acme/custom-image'
+		})
+	);
+	const localApp = createApp(localCtx);
+	type StubRef = { type: string; image_url: { url: string } };
+	try {
+		// standard panel render: one source reference, square aspect, b64 PNG saved, cost recorded
+		let res = await localApp.request('/api/projects', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ title: 'Stub image story' })
+		});
+		assert.equal(res.status, 201);
+		const projectId = (await json<ProjectDetail>(res)).project.id;
+		res = await localApp.request(`/api/projects/${projectId}/panels/upload`, {
+			method: 'POST',
+			body: uploadForm(PNG_1X1)
+		});
+		assert.equal(res.status, 201);
+		const panelId = (await json<UploadPanelResponse>(res)).panel.id;
+		res = await localApp.request(`/api/panels/${panelId}/ideas`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: '{}'
+		});
+		const idea = (await json<IdeasResponse>(res)).ideas[0];
+		res = await localApp.request(`/api/panels/${panelId}/render`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ ideaIds: [idea.id] })
+		});
+		assert.equal(res.status, 202);
+		await localCtx.renders.settle();
+		res = await localApp.request(`/api/panels/${panelId}`);
+		let detail = await json<PanelDetail>(res);
+		let render = detail.renders.find((item) => item.branchIdeaId === idea.id);
+		assert.ok(render && render.status === 'done', render?.error ?? 'render should finish');
+		assert.match(render!.imageUrl ?? '', /^\/files\/renders\/.+\.png$/);
+		assert.equal(render!.costUsd, 0.0123);
+		res = await localApp.request(render!.imageUrl!);
+		assert.equal(res.status, 200);
+		assert.equal(res.headers.get('content-type'), 'image/png');
+		assert.deepEqual(Buffer.from(await res.arrayBuffer()), PNG_1X1);
+
+		let sent = requests.at(-1)!;
+		assert.equal(sent.url, '/api/v1/images');
+		assert.equal(sent.authorization, 'Bearer sk-or-test-image-key');
+		assert.equal(sent.body?.model, 'acme/custom-image');
+		assert.equal(sent.body?.aspect_ratio, '1:1');
+		assert.equal(sent.body?.n, 1);
+		assert.equal(sent.body?.response_format, 'b64_json');
+		assert.ok(typeof sent.body?.prompt === 'string' && sent.body.prompt.length > 0);
+		let refs = sent.body?.input_references as StubRef[];
+		assert.equal(refs.length, 1);
+		assert.equal(refs[0].type, 'image_url');
+		assert.ok(refs[0].image_url.url.startsWith('data:image/png;base64,'));
+
+		// custom branch with a reference image sends both source and reference
+		const form = new FormData();
+		form.set('prompt', 'Match this reference mood');
+		form.set('reference', new File([PNG_1X1], 'ref.png', { type: 'image/png' }));
+		res = await localApp.request(`/api/panels/${panelId}/ideas/custom`, { method: 'POST', body: form });
+		assert.equal(res.status, 201);
+		const refIdea = (await json<CustomIdeaResponse>(res)).idea;
+		res = await localApp.request(`/api/panels/${panelId}/render`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ ideaIds: [refIdea.id] })
+		});
+		assert.equal(res.status, 202);
+		await localCtx.renders.settle();
+		res = await localApp.request(`/api/panels/${panelId}`);
+		detail = await json<PanelDetail>(res);
+		render = detail.renders.find((item) => item.branchIdeaId === refIdea.id);
+		assert.ok(render && render.status === 'done', render?.error ?? 'custom render should finish');
+		assert.equal(render!.costUsd, 0.0123);
+		sent = requests.at(-1)!;
+		refs = sent.body?.input_references as StubRef[];
+		assert.equal(refs.length, 2);
+		assert.equal(refs[0].type, 'image_url');
+		assert.equal(refs[1].type, 'image_url');
+		assert.ok(refs[0].image_url.url.startsWith('data:image/png;base64,'));
+		assert.ok(refs[1].image_url.url.startsWith('data:image/png;base64,'));
+
+		// webtoon project asks for 9:16
+		res = await localApp.request('/api/projects', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ title: 'Stub vertical story' })
+		});
+		const webtoonProjectId = (await json<ProjectDetail>(res)).project.id;
+		res = await localApp.request(`/api/projects/${webtoonProjectId}`, {
+			method: 'PATCH',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ format: 'webtoon' })
+		});
+		assert.equal(res.status, 200);
+		res = await localApp.request(`/api/projects/${webtoonProjectId}/panels/upload`, {
+			method: 'POST',
+			body: uploadForm(PNG_1X1)
+		});
+		const webtoonPanelId = (await json<UploadPanelResponse>(res)).panel.id;
+		res = await localApp.request(`/api/panels/${webtoonPanelId}/ideas`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: '{}'
+		});
+		const webtoonIdea = (await json<IdeasResponse>(res)).ideas[0];
+		res = await localApp.request(`/api/panels/${webtoonPanelId}/render`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ ideaIds: [webtoonIdea.id] })
+		});
+		assert.equal(res.status, 202);
+		await localCtx.renders.settle();
+		sent = requests.at(-1)!;
+		assert.equal(sent.body?.aspect_ratio, '9:16');
+		assert.equal((sent.body?.input_references as StubRef[]).length, 1);
+
+		// 402 marks the render failed with the friendly message, never leaking the key or a data URL
+		failWith402 = true;
+		res = await localApp.request(`/api/panels/${panelId}/ideas/custom`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ prompt: 'A branch that hits a billing wall' })
+		});
+		const failingIdea = (await json<CustomIdeaResponse>(res)).idea;
+		res = await localApp.request(`/api/panels/${panelId}/render`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ ideaIds: [failingIdea.id] })
+		});
+		assert.equal(res.status, 202);
+		await localCtx.renders.settle();
+		res = await localApp.request(`/api/panels/${panelId}`);
+		detail = await json<PanelDetail>(res);
+		const failed = detail.renders.find((item) => item.branchIdeaId === failingIdea.id);
+		assert.ok(failed);
+		assert.equal(failed!.status, 'failed');
+		assert.equal(
+			failed!.error,
+			'OpenRouter account has insufficient credits for image generation (402)'
+		);
+		assert.ok(!failed!.error!.includes('sk-or-test-image-key'));
+		assert.ok(!failed!.error!.includes('data:image'));
+	} finally {
+		localCtx.db.close();
+		await closeStub(server);
 		await fs.rm(dir, { recursive: true, force: true });
 	}
 });

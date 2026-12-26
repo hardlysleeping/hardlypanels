@@ -14,7 +14,17 @@
 		type Render,
 		type StoryFormat
 	} from '@hardlypanels/shared';
-	import { api, branchLabel, buildStorySteps, errorMessage, previewItemsFromSteps, type PreviewItem, type StepBranch } from '#lib';
+	import {
+		api,
+		branchLabel,
+		buildStorySteps,
+		errorMessage,
+		previewItemsFromSteps,
+		type PreviewItem,
+		type StepBranch,
+		type StoryStep
+	} from '#lib';
+	import { stitchPanelsToPng } from '#lib/stitch.js';
 	import BrandMark from '#lib/components/BrandMark.svelte';
 	import BranchCanvas from '#lib/components/BranchCanvas.svelte';
 	import BranchTree from '#lib/components/BranchTree.svelte';
@@ -76,6 +86,11 @@
 	let ideasSection = $state<HTMLElement | undefined>(undefined);
 	let rendersSection = $state<HTMLElement | undefined>(undefined);
 
+	// Stitched strip download (webtoon projects)
+	let stripBusy = $state(false);
+	let stripError = $state('');
+	let stripNotice = $state('');
+
 	// Story continuity (project bible)
 	let storyOpen = $state(false);
 	let storyFormat = $state<StoryFormat>('panel');
@@ -86,6 +101,7 @@
 	let storySyncedKey = '';
 
 	const currentPanel = $derived(project?.currentPanel ?? null);
+	const isWebtoon = $derived(project?.project.format === 'webtoon');
 	const ideas = $derived(detail?.ideas ?? []);
 	const filteredIdeas = $derived(ideas.filter((idea) => (idea.direction ?? 'after') === ideaDirection));
 	const renders = $derived(detail?.renders ?? []);
@@ -122,9 +138,22 @@
 	);
 	const pathIds = $derived(breadcrumb.map((crumb) => crumb.id));
 	const storySteps = $derived(tree ? buildStorySteps(tree.roots, pathIds) : []);
-	const pathSteps = $derived(storySteps.filter((step) => step.onPath));
+	// Canonical path in breadcrumb order (chronological), falling back to the
+	// flagged-on-path steps if the breadcrumb is momentarily empty.
+	const pathSteps = $derived.by<StoryStep[]>(() => {
+		const byId = new Map(storySteps.map((step) => [step.panel.id, step]));
+		const ordered = pathIds
+			.map((id) => byId.get(id))
+			.filter((step): step is StoryStep => !!step);
+		return ordered.length > 0 ? ordered : storySteps.filter((step) => step.onPath);
+	});
 	const timelinePreview = $derived(previewItemsFromSteps(storySteps));
 	const doneRenders = $derived(renders.filter((render) => render.status === 'done' && render.imageUrl));
+	const storyDirty = $derived.by(() => {
+		const p = project?.project;
+		if (!p) return false;
+		return storyFormat !== p.format || storyStyle !== p.stylePrompt || storyCast !== p.cast.join('\n');
+	});
 
 	function openCurrentPanelPreview(): void {
 		if (!currentPanel) return;
@@ -336,6 +365,39 @@
 		} catch (err) {
 			error = errorMessage(err);
 			busy = '';
+		}
+	}
+
+	// ---- webtoon strip download ---------------------------------------------
+
+	async function downloadStrip(): Promise<void> {
+		if (stripBusy) return;
+		stripError = '';
+		stripNotice = '';
+		const steps = pathSteps.length > 0 ? pathSteps : storySteps.filter((step) => step.panel.id === currentPanel?.id);
+		if (steps.length === 0) {
+			stripError = 'There are no panels on the chosen path to stitch yet.';
+			return;
+		}
+		stripBusy = true;
+		try {
+			const blob = await stitchPanelsToPng(
+				steps.map((step) => step.panel.imageUrl),
+				{ width: 1200 }
+			);
+			const objectUrl = URL.createObjectURL(blob);
+			const anchor = document.createElement('a');
+			anchor.href = objectUrl;
+			anchor.download = `hardlypanels-${projectId || 'story'}-strip.png`;
+			document.body.appendChild(anchor);
+			anchor.click();
+			anchor.remove();
+			setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+			stripNotice = `Strip downloaded with ${steps.length} ${steps.length === 1 ? 'panel' : 'panels'}.`;
+		} catch (err) {
+			stripError = errorMessage(err);
+		} finally {
+			stripBusy = false;
 		}
 	}
 
@@ -554,12 +616,10 @@
 </svelte:head>
 
 {#snippet directionSwitch(label: string)}
-	<div class="inline-flex items-center rounded-full border border-line bg-ink-2 p-0.5" role="group" aria-label={label}>
+	<div class="seg" role="group" aria-label={label}>
 		<button
 			type="button"
-			class="rounded-full px-3 py-1 text-xs font-semibold transition {ideaDirection === 'after'
-				? 'bg-ember text-ink'
-				: 'text-muted hover:text-cream'}"
+			class="seg-btn"
 			aria-pressed={ideaDirection === 'after'}
 			title="Panels that continue after this one"
 			disabled={busy !== ''}
@@ -569,9 +629,7 @@
 		</button>
 		<button
 			type="button"
-			class="rounded-full px-3 py-1 text-xs font-semibold transition {ideaDirection === 'before'
-				? 'bg-ember text-ink'
-				: 'text-muted hover:text-cream'}"
+			class="seg-btn"
 			aria-pressed={ideaDirection === 'before'}
 			title="Panels that lead into this one"
 			disabled={busy !== ''}
@@ -583,14 +641,24 @@
 {/snippet}
 
 <div class="min-h-dvh">
-	<header class="sticky top-0 z-20 border-b border-line-soft/80 bg-ink/85 backdrop-blur-md">
-		<div class="mx-auto flex max-w-4xl items-center gap-3 px-4 py-3 sm:px-6">
-			<a href="/" class="flex items-center gap-2 text-cream transition hover:text-ember" aria-label="HardlyPanels home">
-				<BrandMark size={26} />
-				<span class="display text-[1.35rem] leading-none">HardlyPanels</span>
-			</a>
-			<span class="ml-auto flex items-center gap-1.5 sm:gap-2">
-				<span class="hidden sm:inline-flex">
+	<header class="sticky top-0 z-30 border-b border-line-soft/80 bg-ink/90 backdrop-blur-md">
+		<div class="mx-auto max-w-4xl px-4 sm:px-6">
+			<div class="flex flex-wrap items-center gap-x-2 gap-y-2 py-2.5 sm:flex-nowrap sm:gap-3">
+				<a href="/" class="flex min-h-11 shrink-0 items-center gap-2 text-cream transition hover:text-ember" aria-label="HardlyPanels home">
+					<BrandMark size={24} class="sm:hidden" />
+					<BrandMark size={26} class="hidden sm:block" />
+					<span class="display hidden text-[1.35rem] leading-none sm:inline">HardlyPanels</span>
+				</a>
+				{#if project}
+					<span class="hidden h-5 w-px shrink-0 bg-line sm:block" aria-hidden="true"></span>
+					<div class="order-last flex min-w-0 basis-full items-center gap-2 sm:order-none sm:flex-1 sm:basis-auto">
+						<h1 class="min-w-0 truncate text-base font-semibold tracking-tight text-cream sm:text-lg">{project.project.title}</h1>
+						{#if project.project.format === 'webtoon'}
+							<span class="chip chip-ember shrink-0">Vertical strip</span>
+						{/if}
+					</div>
+				{/if}
+				<span class="ml-auto flex shrink-0 items-center gap-1 sm:ml-0 sm:gap-1.5">
 					{#if health && statusLabel === 'Demo mode'}
 						<span class="chip" title="No API keys configured — analysis and renders use built-in placeholders.">Demo mode</span>
 					{:else if health && statusLabel === 'Partly live'}
@@ -598,53 +666,26 @@
 					{:else if health}
 						<span class="chip chip-ok">Live AI</span>
 					{/if}
+					{#if currentPanel}
+						<a href={`/p/${projectId}/read`} class="btn btn-sm min-h-11" title="Read the chosen path as a scroll-through comic">Reader</a>
+					{/if}
+					<a href="/settings" class="btn btn-quiet btn-sm min-h-11" title="AI keys and model settings" aria-label="Settings">
+						<span aria-hidden="true">⚙</span><span class="hidden sm:inline">Settings</span>
+					</a>
 				</span>
-				{#if currentPanel}
-					<a href={`/p/${projectId}/read`} class="btn btn-sm" title="Read the chosen path as a scroll-through comic">Reader</a>
-				{/if}
-				<a href="/settings" class="btn btn-quiet btn-sm" title="AI keys and model settings" aria-label="Settings">
-					<span aria-hidden="true">⚙</span><span class="hidden sm:inline">Settings</span>
-				</a>
-			</span>
-		</div>
-	</header>
-
-	<main class="mx-auto w-full max-w-4xl px-4 pb-24 pt-5 sm:px-6">
-		{#if !loaded}
-			<div class="flex flex-col items-center gap-3 py-20 text-muted" role="status">
-				<Spinner size={22} />
-				<span class="text-sm">Opening story…</span>
 			</div>
-		{:else if loadError}
-			<div class="card mx-auto mt-10 flex max-w-md flex-col items-start gap-3 p-5" role="alert">
-				<p class="text-sm font-semibold text-cream">Could not open this story.</p>
-				<p class="text-sm text-danger">{loadError}</p>
-				<div class="flex gap-2">
-					<button class="btn btn-sm btn-primary" onclick={() => init()}>Try again</button>
-					<a class="btn btn-sm" href="/">Back to stories</a>
-				</div>
-			</div>
-		{:else if project}
-			<div class="mb-4 flex items-start justify-between gap-3">
-				<div class="min-w-0">
-					<p class="text-[11px] font-bold uppercase tracking-[0.16em] text-faint">Story</p>
-					<h1 class="truncate text-2xl font-semibold tracking-tight text-cream">{project.project.title}</h1>
-				</div>
-				{#if project.project.format === 'webtoon'}
-					<span class="chip chip-ember mt-1 shrink-0">Vertical strip</span>
-				{/if}
-			</div>
-
-			{#if crumbs.length > 1}
-				<nav aria-label="Branch path" class="no-scrollbar -mx-4 mb-4 flex items-center gap-1 overflow-x-auto px-4 pb-1 text-xs sm:mx-0 sm:px-0">
+			{#if project && crumbs.length > 1}
+				<nav aria-label="Branch path" class="no-scrollbar -mx-4 flex items-center gap-1 overflow-x-auto border-t border-line-soft/60 px-4 py-2 text-xs sm:mx-0 sm:px-0">
 					{#each crumbs as crumb, index (crumb.id)}
 						{#if index > 0}
 							<span class="shrink-0 text-faint" aria-hidden="true">›</span>
 						{/if}
 						<button
-							class="max-w-[10rem] shrink-0 truncate rounded-full border px-2.5 py-1 font-medium transition {crumb.active
-								? 'border-ember/60 text-ember'
-								: 'border-line text-muted hover:border-line hover:text-cream'}"
+							type="button"
+							class="min-h-11 max-w-[11rem] shrink-0 truncate rounded-full border px-2.5 py-1 font-medium transition {crumb.active
+								? 'border-ember/60 bg-ember/10 text-ember'
+								: 'border-line text-muted enabled:hover:border-line enabled:hover:text-cream'}"
+							aria-current={crumb.active ? 'page' : undefined}
 							disabled={busy !== '' || crumb.active}
 							onclick={() => focusPanel(crumb.id)}
 						>
@@ -653,37 +694,87 @@
 					{/each}
 				</nav>
 			{/if}
+		</div>
+	</header>
 
-			{#if busy && busyLabel}
-				<div class="mb-4 rounded-xl border border-line bg-surface px-3 py-2.5" role="status" aria-live="polite">
-					<div class="flex items-center gap-2 text-sm text-muted">
-						<Spinner />
-						<div class="min-w-0 flex-1">{busyLabel}</div>
+	<main class="mx-auto w-full max-w-4xl px-4 pb-24 pt-5 sm:px-6">
+		{#if !loaded}
+			<div role="status" aria-live="polite">
+				<span class="sr-only">Opening story…</span>
+				<div class="space-y-4" aria-hidden="true">
+					<div class="card overflow-hidden">
+						<div class="shimmer aspect-[4/3] max-h-[48vh] w-full"></div>
+						<div class="flex items-center gap-2 p-4">
+							<div class="h-5 w-24 rounded-full bg-surface-2"></div>
+							<div class="h-5 w-40 rounded-full bg-surface-2"></div>
+						</div>
 					</div>
-					<div class="mt-2">
-						<ProgressStrip label={busyLabel} thin />
+					<div class="card space-y-3 p-4 sm:p-5">
+						<div class="h-4 w-1/3 rounded bg-surface-2"></div>
+						<div class="h-12 w-full rounded-full bg-surface-2"></div>
+						<div class="mx-auto h-4 w-40 rounded bg-surface-2"></div>
+					</div>
+					<div class="grid gap-3 md:grid-cols-2">
+						{#each [1, 2] as n (n)}
+							<div class="branch-card">
+								<div class="shimmer h-1.5 w-full"></div>
+								<div class="space-y-2.5 p-4">
+									<div class="h-4 w-1/3 rounded bg-surface-2"></div>
+									<div class="h-5 w-4/5 rounded bg-surface-2"></div>
+									<div class="h-16 w-full rounded bg-surface-2"></div>
+									<div class="h-10 w-full rounded-full bg-surface-2"></div>
+								</div>
+							</div>
+						{/each}
+					</div>
+				</div>
+			</div>
+		{:else if loadError}
+			<div class="card mx-auto mt-10 flex max-w-md flex-col items-start gap-3 p-5" role="alert">
+				<p class="text-sm font-semibold text-cream">Could not open this story.</p>
+				<p class="text-sm text-danger">{loadError}</p>
+				<div class="flex flex-wrap gap-2">
+					<button type="button" class="btn btn-sm btn-primary min-h-11" onclick={() => init()}>Try again</button>
+					<a class="btn btn-sm min-h-11" href="/">Back to stories</a>
+				</div>
+			</div>
+		{:else if project}
+			{#if busy && busyLabel}
+				<div class="notice mb-4" role="status" aria-live="polite">
+					<Spinner />
+					<div class="min-w-0 flex-1">
+						<div>{busyLabel}</div>
+						<div class="mt-2">
+							<ProgressStrip label={busyLabel} thin />
+						</div>
 					</div>
 				</div>
 			{/if}
 			{#if error}
-				<div class="mb-4 flex items-start justify-between gap-3 rounded-xl border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger" role="alert">
+				<div class="notice notice-error mb-4" role="alert">
 					<span class="min-w-0 flex-1">{error}</span>
-					<button class="shrink-0 font-semibold underline underline-offset-2" onclick={() => (error = '')}>Dismiss</button>
+					<button type="button" class="notice-action min-h-11" onclick={() => (error = '')}>Dismiss</button>
 				</div>
 			{/if}
 			{#if notice}
-				<div class="mb-4 flex items-start justify-between gap-3 rounded-xl border border-line bg-surface px-3 py-2 text-sm text-muted" role="status">
+				<div class="notice notice-ok mb-4" role="status" aria-live="polite">
 					<span class="min-w-0 flex-1">{notice}</span>
-					<button class="shrink-0 font-semibold underline underline-offset-2" onclick={() => (notice = '')}>Dismiss</button>
+					<button type="button" class="notice-action min-h-11" onclick={() => (notice = '')}>Dismiss</button>
 				</div>
 			{/if}
 
 			<!-- Story continuity -->
 			<details class="card mb-4 overflow-hidden" bind:open={storyOpen}>
-				<summary class="flex cursor-pointer list-none flex-wrap items-center gap-2 px-4 py-3 [&::-webkit-details-marker]:hidden">
+				<summary class="flex min-h-11 cursor-pointer list-none flex-wrap items-center gap-2 px-4 py-3 [&::-webkit-details-marker]:hidden">
 					<span class="text-sm font-semibold text-cream">Story continuity</span>
 					<span class="chip">{project.project.format === 'webtoon' ? 'Vertical strip' : 'Panel'}</span>
-					<span class="ml-auto text-xs text-faint">{storyOpen ? 'Hide' : 'Style & cast'}</span>
+					{#if storyDirty}
+						<span class="chip chip-ember">Unsaved</span>
+					{/if}
+					<span class="ml-auto inline-flex items-center gap-1.5 text-xs text-faint">
+						{storyOpen ? 'Hide' : 'Style & cast'}
+						<span class="disclosure-chevron inline-block text-[0.95rem] leading-none {storyOpen ? 'disclosure-chevron-open' : ''}" aria-hidden="true">›</span>
+					</span>
 				</summary>
 				<div class="border-t border-line-soft px-4 pb-4 pt-3.5">
 					<p class="text-xs leading-relaxed text-faint">
@@ -691,12 +782,10 @@
 					</p>
 					<div class="mt-3">
 						<span class="text-xs font-semibold text-muted">Format</span>
-						<div class="mt-1.5 inline-flex items-center rounded-full border border-line bg-ink-2 p-0.5" role="group" aria-label="Story format">
+						<div class="seg mt-1.5" role="group" aria-label="Story format">
 							<button
 								type="button"
-								class="rounded-full px-3 py-1 text-xs font-semibold transition {storyFormat === 'panel'
-									? 'bg-ember text-ink'
-									: 'text-muted hover:text-cream'}"
+								class="seg-btn"
 								aria-pressed={storyFormat === 'panel'}
 								disabled={storySaving || busy !== ''}
 								onclick={() => (storyFormat = 'panel')}
@@ -705,9 +794,7 @@
 							</button>
 							<button
 								type="button"
-								class="rounded-full px-3 py-1 text-xs font-semibold transition {storyFormat === 'webtoon'
-									? 'bg-ember text-ink'
-									: 'text-muted hover:text-cream'}"
+								class="seg-btn"
 								aria-pressed={storyFormat === 'webtoon'}
 								disabled={storySaving || busy !== ''}
 								onclick={() => (storyFormat = 'webtoon')}
@@ -742,8 +829,11 @@
 					{#if storyError}
 						<p class="mt-2 text-xs text-danger" role="alert">{storyError}</p>
 					{/if}
-					<div class="mt-3 flex items-center justify-end">
-						<button class="btn btn-sm btn-primary" disabled={storySaving || busy !== ''} onclick={() => void saveStory()}>
+					<div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+						<span class="text-xs font-semibold {storyDirty ? 'text-ember' : 'text-natural'}" role="status" aria-live="polite">
+							{storyDirty ? 'Unsaved changes' : 'Saved'}
+						</span>
+						<button type="button" class="btn btn-sm btn-primary min-h-11" disabled={storySaving || busy !== ''} onclick={() => void saveStory()}>
 							{#if storySaving}<Spinner size={12} /> Saving…{:else}Save continuity{/if}
 						</button>
 					</div>
@@ -752,8 +842,9 @@
 
 			{#if !currentPanel}
 				<!-- Empty project: the first upload -->
-				<section class="card fade-in mx-auto max-w-xl p-5 sm:p-7">
-					<h2 class="display text-4xl sm:text-5xl">Start with a panel.</h2>
+				<section class="card card-key fade-in mx-auto max-w-xl p-5 sm:p-7">
+					<p class="eyebrow">New story</p>
+					<h2 class="display mt-1.5 text-4xl sm:text-5xl">Start with a panel.</h2>
 					<p class="mt-2 text-sm leading-relaxed text-muted">
 						Upload the comic panel where the story begins. HardlyPanels reads it and suggests three ways the next panel could go.
 					</p>
@@ -768,18 +859,20 @@
 					/>
 
 					{#if previewUrl}
-						<button type="button" class="panel-frame mt-5 block w-full cursor-pointer" onclick={pickFile} aria-label="Change the selected image">
-							<img src={previewUrl} alt="Selected panel preview" class="max-h-[46vh] w-full bg-ink-2 object-contain" />
-						</button>
+						<div class="panel-frame mt-5">
+							<button type="button" class="block w-full cursor-pointer" onclick={pickFile} aria-label="Change the selected image">
+								<img src={previewUrl} alt="Selected panel preview" class="max-h-[46vh] w-full bg-ink-2 object-contain" />
+							</button>
+						</div>
 						<div class="mt-2 flex items-center justify-between gap-3 text-xs text-faint">
-							<span class="truncate">{chosenFile?.name}</span>
-							<button type="button" class="shrink-0 underline underline-offset-2 transition hover:text-cream" onclick={pickFile}>Change image</button>
+							<span class="min-w-0 truncate">{chosenFile?.name}</span>
+							<button type="button" class="min-h-11 shrink-0 underline underline-offset-2 transition hover:text-cream" onclick={pickFile}>Change image</button>
 						</div>
 					{:else}
 						<button
 							type="button"
 							onclick={pickFile}
-							class="mt-5 flex w-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-line bg-ink-2/70 px-4 py-10 text-center transition hover:border-ember/60"
+							class="mt-5 flex min-h-11 w-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-line bg-ink-2/70 px-4 py-10 text-center transition hover:border-ember/60"
 						>
 							<span class="grid h-11 w-11 place-items-center rounded-full bg-surface-2 text-xl text-ember" aria-hidden="true">↑</span>
 							<span class="text-sm font-semibold text-cream">Choose a panel image</span>
@@ -797,7 +890,7 @@
 						disabled={busy === 'uploading'}
 					/>
 
-					<button class="btn btn-primary btn-lg btn-block mt-4" disabled={!chosenFile || busy !== ''} onclick={uploadFirstPanel}>
+					<button type="button" class="btn btn-primary btn-lg btn-block mt-4" disabled={!chosenFile || busy !== ''} onclick={uploadFirstPanel}>
 						{#if busy === 'uploading'}<Spinner /> Uploading & reading…{:else}Use this panel{/if}
 					</button>
 					<p class="mt-3 text-center text-xs text-faint">You'll get three next-panel ideas in one tap.</p>
@@ -805,22 +898,44 @@
 			{:else}
 				<!-- Current panel -->
 				<section class="fade-in">
-					<button
-						type="button"
-						class="panel-frame relative block w-full cursor-zoom-in"
-						onclick={openCurrentPanelPreview}
-						aria-label="Open the current panel full size"
-					>
-						<img src={currentPanel.imageUrl} alt="Current comic panel" class="block max-h-[62vh] w-full bg-ink-2 object-contain" />
-						<span class="absolute bottom-3 right-3 grid h-8 w-8 place-items-center rounded-full bg-ink/80 text-sm text-cream" aria-hidden="true">⤢</span>
-					</button>
-					<div class="mt-3 flex flex-wrap items-center gap-2">
+					<div class="panel-frame">
+						<button
+							type="button"
+							class="group relative block w-full cursor-zoom-in"
+							onclick={openCurrentPanelPreview}
+							aria-label="Open the current panel full size"
+						>
+							<img src={currentPanel.imageUrl} alt="Current comic panel" class="block max-h-[62vh] w-full bg-ink-2 object-contain" />
+							<span class="pointer-events-none absolute bottom-3 right-3 grid h-9 w-9 place-items-center rounded-full border border-cream/15 bg-ink/80 text-sm text-cream transition group-hover:border-ember/60 group-hover:text-ember" aria-hidden="true">⤢</span>
+						</button>
+					</div>
+					<div class="mt-3 flex flex-wrap items-center gap-x-2 gap-y-2">
 						<span class="chip">{currentPanel.sourceType === 'upload' ? 'Starting panel' : 'Chosen branch'}</span>
 						{#if currentPanel.selectedBranchLabel}
 							<span class="min-w-0 truncate text-sm font-medium text-muted">{currentPanel.selectedBranchLabel}</span>
 						{/if}
-						<span class="ml-auto text-xs text-faint">Tap the panel to preview full size</span>
+						<div class="ml-auto flex flex-wrap items-center gap-2">
+							{#if isWebtoon}
+								<button
+									type="button"
+									class="btn btn-sm min-h-11"
+									disabled={stripBusy}
+									aria-busy={stripBusy ? 'true' : undefined}
+									onclick={() => void downloadStrip()}
+									title="Stitch the chosen path into one downloadable PNG"
+								>
+									{#if stripBusy}<Spinner size={12} /> Stitching strip…{:else}Download strip (.png){/if}
+								</button>
+							{/if}
+							<span class="text-xs text-faint">Tap the panel to preview full size</span>
+						</div>
 					</div>
+					{#if stripError}
+						<p class="notice notice-error mt-2" role="alert">{stripError}</p>
+					{/if}
+					{#if stripNotice}
+						<p class="notice notice-ok mt-2" role="status" aria-live="polite">{stripNotice}</p>
+					{/if}
 					{#if currentPanel.sceneSummary}
 						<div class="mt-3">
 							<SceneRead summary={currentPanel.sceneSummary} />
@@ -829,23 +944,44 @@
 				</section>
 
 				<!-- Primary action + optional direction -->
-				<section class="card mt-4 p-4">
-					<div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-						<span class="text-xs font-semibold text-muted">Branch direction</span>
+				<section class="card mt-4 p-4 sm:p-5">
+					<div class="flex flex-wrap items-center justify-between gap-3">
+						<div class="min-w-0">
+							<h2 class="text-sm font-semibold text-cream">Branch direction</h2>
+							<p class="mt-0.5 text-xs leading-relaxed text-faint">
+								{ideaDirection === 'before' ? 'Imagine a panel that leads into this one.' : 'Imagine what happens in the next panel.'}
+							</p>
+						</div>
 						{@render directionSwitch('Branch direction')}
 					</div>
-					<button class="btn btn-primary btn-lg btn-block" disabled={busy !== ''} onclick={() => generateIdeas(direction.trim() || undefined)}>
+					<button
+						type="button"
+						class="btn btn-primary btn-lg btn-block mt-3"
+						disabled={busy !== ''}
+						onclick={() => generateIdeas(direction.trim() || undefined)}
+					>
 						{#if busy === 'ideas'}<Spinner /> Reading & brainstorming…{:else}
 							{ideaDirection === 'before' ? 'Generate previous options' : 'Generate next options'}
 						{/if}
 					</button>
-					<div class="mt-3 flex justify-center">
-						<button class="btn btn-quiet btn-sm" aria-expanded={showDirection} onclick={() => (showDirection = !showDirection)}>
+					{#if busy === 'ideas'}
+						<div class="mt-3">
+							<ProgressStrip label={busyLabel} thin />
+						</div>
+					{/if}
+					<div class="mt-2 flex justify-center">
+						<button
+							type="button"
+							class="btn btn-quiet btn-sm min-h-11"
+							aria-expanded={showDirection}
+							aria-controls="direction-panel"
+							onclick={() => (showDirection = !showDirection)}
+						>
 							{showDirection ? '− Hide direction' : '+ Add a direction (optional)'}
 						</button>
 					</div>
 					{#if showDirection}
-						<div class="fade-in mt-1">
+						<div class="fade-in mt-1" id="direction-panel">
 							<label class="sr-only" for="direction-input">
 								{ideaDirection === 'before' ? 'Direction for the previous panel' : 'Direction for the next panel'}
 							</label>
@@ -865,13 +1001,16 @@
 				</section>
 
 				<!-- Branch ideas sheet -->
-				<section class="mt-8 scroll-mt-20" bind:this={ideasSection} id="ideas">
-					<div class="flex flex-wrap items-center justify-between gap-2">
-						<h2 class="section-title">{ideaDirection === 'before' ? 'Previous-panel ideas' : 'Next-panel ideas'}</h2>
+				<section class="mt-8 scroll-mt-28" bind:this={ideasSection} id="ideas">
+					<div class="flex flex-wrap items-end justify-between gap-2">
+						<div class="min-w-0">
+							<h2 class="section-title">{ideaDirection === 'before' ? 'Previous-panel ideas' : 'Next-panel ideas'}</h2>
+						</div>
 						<div class="flex flex-wrap items-center gap-2">
 							{@render directionSwitch('Idea direction')}
 							<button
-								class="btn btn-quiet btn-sm shrink-0"
+								type="button"
+								class="btn btn-quiet btn-sm min-h-11 shrink-0"
 								disabled={busy !== ''}
 								onclick={() => generateIdeas(direction.trim() || undefined)}
 							>
@@ -890,11 +1029,12 @@
 						<div class="mt-3 grid gap-3 md:grid-cols-2" aria-hidden="true">
 							{#each [1, 2, 3] as n (n)}
 								<div class="branch-card">
-									<div class="shimmer h-2 w-full"></div>
-									<div class="space-y-2 p-4">
+									<div class="shimmer h-1.5 w-full"></div>
+									<div class="space-y-2.5 p-4">
 										<div class="h-4 w-1/3 rounded bg-surface-2"></div>
-										<div class="h-4 w-4/5 rounded bg-surface-2"></div>
-										<div class="h-16 w-full rounded bg-surface-2"></div>
+										<div class="h-5 w-4/5 rounded bg-surface-2"></div>
+										<div class="h-20 w-full rounded bg-surface-2"></div>
+										<div class="h-10 w-full rounded-full bg-surface-2"></div>
 									</div>
 								</div>
 							{/each}
@@ -922,7 +1062,15 @@
 						<CustomBranchCard disabled={busy !== ''} direction={ideaDirection} onCreate={createCustomBranch} />
 					</div>
 					<div class="mt-4 flex flex-col items-center gap-2">
+						<p class="text-xs font-semibold text-muted" role="status" aria-live="polite">
+							{#if selectedIds.length === 0}
+								No branches selected · pick 1–{MAX_IDEAS_PER_RENDER}
+							{:else}
+								{selectedIds.length} of {MAX_IDEAS_PER_RENDER} selected for render
+							{/if}
+						</p>
 						<button
+							type="button"
 							class="btn btn-primary btn-lg w-full sm:w-auto sm:min-w-[19rem]"
 							disabled={selectedIds.length === 0 || busy !== ''}
 							onclick={renderSelected}
@@ -941,11 +1089,11 @@
 
 				<!-- Render results -->
 				{#if renders.length > 0}
-					<section class="mt-8 scroll-mt-20" bind:this={rendersSection} id="renders">
-						<div class="flex items-end justify-between gap-3">
+					<section class="mt-8 scroll-mt-28" bind:this={rendersSection} id="renders">
+						<div class="flex flex-wrap items-end justify-between gap-3">
 							<h2 class="section-title">{renderHeading}</h2>
 							{#if pendingRenders}
-								<span class="chip chip-ember"><Spinner size={11} /> rendering</span>
+								<span class="chip chip-ember" role="status" aria-live="polite"><Spinner size={11} /> rendering</span>
 							{/if}
 						</div>
 						<p class="mt-1.5 text-sm text-muted">Tap an image to preview it full size. Choose one to make it canon and continue from it.</p>
@@ -970,13 +1118,47 @@
 				{/if}
 			{/if}
 
+			<!-- Story canvas -->
+			{#if tree && tree.roots.length > 0}
+				<section class="mt-10 scroll-mt-28" id="story-canvas">
+					<hr class="rule mb-6" />
+					<h2 class="section-title">Story canvas</h2>
+					<p class="mt-1.5 text-sm text-muted">
+						Every chosen panel stays in the story map — including panels inserted before or after. Tap an earlier one to go back and take a different turn.
+					</p>
+					<div class="mt-3">
+						<BranchCanvas
+							roots={tree.roots}
+							links={tree.links ?? []}
+							currentPanelId={project.currentPanelId}
+							disabled={busy !== ''}
+							onFocus={focusPanel}
+						/>
+					</div>
+					<details class="card mt-4 overflow-hidden px-4 sm:px-5">
+						<summary class="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 py-3 text-sm font-semibold text-cream [&::-webkit-details-marker]:hidden">
+							<span class="flex items-center gap-2"><span class="text-muted" aria-hidden="true">↳</span> List view</span>
+							<span class="text-xs font-normal text-faint">Accessible tree of every panel</span>
+						</summary>
+						<div class="border-t border-line-soft py-3">
+							<BranchTree
+								roots={tree.roots}
+								currentPanelId={project.currentPanelId}
+								disabled={busy !== ''}
+								onFocus={focusPanel}
+							/>
+						</div>
+					</details>
+				</section>
+			{/if}
+
 			<!-- Decision timeline -->
 			{#if tree && storySteps.length > 0}
 				<section class="mt-10">
 					<hr class="rule mb-6" />
-					<div class="flex items-end justify-between gap-3">
+					<div class="flex flex-wrap items-end justify-between gap-3">
 						<h2 class="section-title">Decision timeline</h2>
-						<a href={`/p/${projectId}/read`} class="btn btn-quiet btn-sm shrink-0">Read as comic →</a>
+						<a href={`/p/${projectId}/read`} class="btn btn-quiet btn-sm min-h-11 shrink-0">Read as comic →</a>
 					</div>
 					<p class="mt-1.5 text-sm text-muted">
 						Every panel you've made, in order — tap any image to preview it, check where each branch sits in the story, or jump back to a panel to take a different turn.
@@ -992,37 +1174,6 @@
 					</div>
 				</section>
 			{/if}
-
-			<!-- Story canvas -->
-			{#if tree && tree.roots.length > 0}
-				<section class="mt-10">
-					<hr class="rule mb-6" />
-					<h2 class="section-title">Story canvas</h2>
-					<p class="mt-1.5 text-sm text-muted">
-						Every chosen panel stays in the story map — including panels inserted before or after. Tap an earlier one to go back and take a different turn.
-					</p>
-					<div class="mt-3">
-						<BranchCanvas
-							roots={tree.roots}
-							links={tree.links ?? []}
-							currentPanelId={project.currentPanelId}
-							disabled={busy !== ''}
-							onFocus={focusPanel}
-						/>
-					</div>
-					<details class="mt-4">
-						<summary class="cursor-pointer text-xs font-semibold text-muted transition hover:text-cream">List view</summary>
-						<div class="mt-3">
-							<BranchTree
-								roots={tree.roots}
-								currentPanelId={project.currentPanelId}
-								disabled={busy !== ''}
-								onFocus={focusPanel}
-							/>
-						</div>
-					</details>
-				</section>
-			{/if}
 		{/if}
 	</main>
 </div>
@@ -1035,3 +1186,17 @@
 		onIndex={(nextIndex) => (lightbox = lightbox ? { ...lightbox, index: nextIndex } : null)}
 	/>
 {/if}
+
+<style>
+	.disclosure-chevron {
+		transition: transform 150ms ease;
+	}
+	.disclosure-chevron-open {
+		transform: rotate(90deg);
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.disclosure-chevron {
+			transition: none;
+		}
+	}
+</style>

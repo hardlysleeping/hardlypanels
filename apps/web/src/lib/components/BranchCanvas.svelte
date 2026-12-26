@@ -72,6 +72,13 @@
 		Object.keys(EDGE_COLORS) as EdgeColorKey[]
 	).map((key) => [key, EDGE_COLORS[key]]);
 
+	const LEGEND_BRANCHES: Array<{ key: string; label: string; color: string }> = [
+		{ key: 'natural', label: 'Natural', color: BRANCH_COLORS.natural },
+		{ key: 'drama', label: 'Drama', color: BRANCH_COLORS.drama },
+		{ key: 'twist', label: 'Twist', color: BRANCH_COLORS.twist },
+		{ key: 'custom', label: 'Custom', color: BRANCH_COLORS.custom }
+	];
+
 	function clamp(value: number, min: number, max: number): number {
 		return Math.min(max, Math.max(min, value));
 	}
@@ -348,6 +355,23 @@
 	const layout = $derived.by(() => buildLayout(roots, links ?? []));
 	const nodeById = $derived(new Map(layout.nodes.map((node) => [node.panel.id, node])));
 
+	const displayNodes = $derived(
+		layout.nodes.map((node) => {
+			const active = node.panel.id === currentPanelId;
+			const branchLabel = node.branch === 'upload' ? 'Starting panel' : branchMeta(node.branch).label;
+			return {
+				node,
+				id: node.panel.id,
+				active,
+				accent: BRANCH_COLORS[node.branch],
+				title: panelLabel(node.panel, node.index),
+				branchLabel,
+				branchShort: node.panel.sourceType === 'upload' ? 'Upload' : 'Gen',
+				sourceLabel: node.panel.sourceType === 'upload' ? 'Uploaded panel' : 'Generated panel'
+			};
+		})
+	);
+
 	let viewportEl = $state<HTMLDivElement | null>(null);
 	let viewW = $state(0);
 	let viewH = $state(0);
@@ -355,6 +379,8 @@
 	let panY = $state(0);
 	let zoom = $state(1);
 	let dragging = $state(false);
+
+	const pointers = new Map<number, { x: number; y: number }>();
 	let dragState: {
 		pointerId: number;
 		startX: number;
@@ -362,6 +388,22 @@
 		panX: number;
 		panY: number;
 	} | null = null;
+	let pinchState: {
+		startDist: number;
+		startZoom: number;
+		startMidX: number;
+		startMidY: number;
+		startPanX: number;
+		startPanY: number;
+	} | null = null;
+
+	function localPoint(event: PointerEvent): { x: number; y: number } {
+		const rect = viewportEl?.getBoundingClientRect();
+		return {
+			x: event.clientX - (rect?.left ?? 0),
+			y: event.clientY - (rect?.top ?? 0)
+		};
+	}
 
 	function zoomAt(pointX: number, pointY: number, nextZoom: number): void {
 		const z = clamp(nextZoom, MIN_ZOOM, MAX_ZOOM);
@@ -380,7 +422,7 @@
 	function fitView(): void {
 		const bounds = layout.bounds;
 		if (!bounds || viewW <= 0 || viewH <= 0) return;
-		const pad = 44;
+		const pad = viewW < 480 ? 22 : 38;
 		const bw = Math.max(bounds.maxX - bounds.minX, 1);
 		const bh = Math.max(bounds.maxY - bounds.minY, 1);
 		const z = clamp(
@@ -402,6 +444,14 @@
 		panY = viewH / 2 - (node.y + NODE_H / 2) * z;
 	}
 
+	function resetView(): void {
+		if (currentPanelId && nodeById.has(currentPanelId)) {
+			centerOnNode(currentPanelId, 1);
+		} else {
+			fitView();
+		}
+	}
+
 	// Initial framing + auto-center when the current panel changes.
 	let initialized = false;
 	let lastCenteredId: string | null | undefined = undefined;
@@ -416,7 +466,7 @@
 			initialized = true;
 			lastCenteredId = current;
 			if (current && nodeById.has(current)) {
-				const initialZoom = w < 520 ? 0.72 : 0.9;
+				const initialZoom = w < 520 ? 0.78 : 0.92;
 				centerOnNode(current, initialZoom);
 			} else {
 				fitView();
@@ -449,36 +499,87 @@
 		if (event.pointerType === 'mouse' && event.button !== 0) return;
 		const target = event.target as Element | null;
 		if (target?.closest('[data-node]')) return;
-		dragState = {
-			pointerId: event.pointerId,
-			startX: event.clientX,
-			startY: event.clientY,
-			panX,
-			panY
-		};
-		dragging = true;
+		const point = localPoint(event);
+		pointers.set(event.pointerId, point);
 		try {
 			viewportEl?.setPointerCapture(event.pointerId);
 		} catch {
 			/* pointer capture may be unavailable */
 		}
+		if (pointers.size === 1) {
+			pinchState = null;
+			dragState = {
+				pointerId: event.pointerId,
+				startX: point.x,
+				startY: point.y,
+				panX,
+				panY
+			};
+			dragging = true;
+		} else if (pointers.size === 2) {
+			const [a, b] = [...pointers.values()];
+			const midX = (a.x + b.x) / 2;
+			const midY = (a.y + b.y) / 2;
+			pinchState = {
+				startDist: Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)),
+				startZoom: zoom,
+				startMidX: midX,
+				startMidY: midY,
+				startPanX: panX,
+				startPanY: panY
+			};
+			dragState = null;
+			dragging = true;
+		}
 	}
 
 	function onPointerMove(event: PointerEvent): void {
+		if (!pointers.has(event.pointerId)) return;
+		const point = localPoint(event);
+		pointers.set(event.pointerId, point);
+
+		if (pinchState && pointers.size >= 2) {
+			const [a, b] = [...pointers.values()];
+			const dist = Math.max(1, Math.hypot(b.x - a.x, b.y - a.y));
+			const midX = (a.x + b.x) / 2;
+			const midY = (a.y + b.y) / 2;
+			const nextZoom = clamp(pinchState.startZoom * (dist / pinchState.startDist), MIN_ZOOM, MAX_ZOOM);
+			const worldMidX = (pinchState.startMidX - pinchState.startPanX) / pinchState.startZoom;
+			const worldMidY = (pinchState.startMidY - pinchState.startPanY) / pinchState.startZoom;
+			zoom = nextZoom;
+			panX = midX - worldMidX * nextZoom;
+			panY = midY - worldMidY * nextZoom;
+			return;
+		}
+
 		if (!dragState || event.pointerId !== dragState.pointerId) return;
-		panX = dragState.panX + (event.clientX - dragState.startX);
-		panY = dragState.panY + (event.clientY - dragState.startY);
+		panX = dragState.panX + (point.x - dragState.startX);
+		panY = dragState.panY + (point.y - dragState.startY);
 	}
 
 	function onPointerEnd(event: PointerEvent): void {
-		if (!dragState || event.pointerId !== dragState.pointerId) return;
+		if (!pointers.delete(event.pointerId)) return;
 		try {
 			viewportEl?.releasePointerCapture(event.pointerId);
 		} catch {
 			/* ignore */
 		}
-		dragState = null;
-		dragging = false;
+		if (pointers.size < 2) pinchState = null;
+		if (pointers.size === 0) {
+			dragState = null;
+			dragging = false;
+		} else if (pointers.size === 1) {
+			const [id, point] = [...pointers.entries()][0];
+			dragState = {
+				pointerId: id,
+				startX: point.x,
+				startY: point.y,
+				panX,
+				panY
+			};
+		} else {
+			dragState = null;
+		}
 	}
 
 	function focusNodeById(panelId: string): void {
@@ -539,21 +640,46 @@
 		}
 	}
 
+	function onViewportKeydown(event: KeyboardEvent): void {
+		if ((event.target as Element | null)?.closest('[data-node]')) return;
+		const step = event.shiftKey ? 140 : 52;
+		switch (event.key) {
+			case 'ArrowLeft':
+				panX += step;
+				break;
+			case 'ArrowRight':
+				panX -= step;
+				break;
+			case 'ArrowUp':
+				panY += step;
+				break;
+			case 'ArrowDown':
+				panY -= step;
+				break;
+			case '+':
+			case '=':
+				zoomBy(1.2);
+				break;
+			case '-':
+			case '_':
+				zoomBy(1 / 1.2);
+				break;
+			case '0':
+				resetView();
+				break;
+			case 'f':
+			case 'F':
+				fitView();
+				break;
+			default:
+				return;
+		}
+		event.preventDefault();
+	}
+
 	function selectNode(panelId: string): void {
 		if (disabled) return;
 		onFocus(panelId);
-	}
-
-	function nodeTitle(node: LayoutNode): string {
-		return panelLabel(node.panel, node.index);
-	}
-
-	function nodeBranchLabel(node: LayoutNode): string {
-		return node.branch === 'upload' ? 'Starting panel' : branchMeta(node.branch).label;
-	}
-
-	function nodeSourceLabel(node: LayoutNode): string {
-		return node.panel.sourceType === 'upload' ? 'Uploaded panel' : 'Generated panel';
 	}
 
 	interface ScreenEdge {
@@ -563,6 +689,7 @@
 		marker: EdgeColorKey;
 		dashed: boolean;
 		opacity: number;
+		width: number;
 		canonical: boolean;
 	}
 
@@ -601,45 +728,59 @@
 				stroke = EDGE_COLORS.muted;
 			}
 
+			const touchesCurrent =
+				!!currentPanelId && (edge.from === currentPanelId || edge.to === currentPanelId);
+			const baseOpacity = edge.canonical ? 0.92 : 0.5;
 			items.push({
 				key: `${edge.from}->${edge.to}`,
 				d,
 				stroke,
 				marker,
 				dashed: !edge.canonical,
-				opacity: edge.canonical ? 0.92 : 0.5,
+				opacity: touchesCurrent ? Math.min(1, baseOpacity + 0.16) : baseOpacity,
+				width: edge.canonical ? 2.25 : 1.5,
 				canonical: edge.canonical
 			});
 		}
 		return items;
 	});
 
+	const gridSize = $derived(Math.max(12, Math.min(64, 26 * zoom)));
 	const gridStyle = $derived(
-		`background-color: var(--color-ink); background-image: radial-gradient(rgba(164, 157, 184, 0.24) 1.1px, transparent 1.1px); background-size: ${Math.max(8, 26 * zoom)}px ${Math.max(8, 26 * zoom)}px; background-position: ${panX}px ${panY}px;`
+		`background-color: var(--color-ink); background-image: radial-gradient(rgba(164, 157, 184, 0.2) 1px, transparent 1px); background-size: ${gridSize}px ${gridSize}px; background-position: ${panX}px ${panY}px;`
 	);
 </script>
 
 <div class="branch-canvas card" role="region" aria-label="Story branch canvas">
 	{#if layout.nodes.length === 0}
 		<div class="flex h-full flex-col items-center justify-center gap-1.5 px-6 text-center">
+			<span class="grid h-11 w-11 place-items-center rounded-full border border-line bg-surface-2 text-lg text-faint" aria-hidden="true">⌘</span>
 			<p class="text-sm font-semibold text-cream">The story canvas is empty.</p>
 			<p class="max-w-xs text-xs leading-relaxed text-faint">
 				Upload a starting panel in the workspace to see its branches laid out here.
 			</p>
 		</div>
 	{:else}
+		<p id="bc-canvas-help" class="sr-only">
+			Press arrow keys on the canvas to pan. Press plus or minus to zoom, F to fit, and 0 to reset
+			the view. Tab into a panel card and use arrow keys to move between panels.
+		</p>
 		<div
 			bind:this={viewportEl}
 			bind:clientWidth={viewW}
 			bind:clientHeight={viewH}
-			class="viewport"
-			class:dragging
+			class="viewport {dragging ? 'dragging' : ''}"
 			style={gridStyle}
+			tabindex="0"
+			role="group"
+			aria-label="Canvas viewport — drag or pinch to pan and zoom"
+			aria-describedby="bc-canvas-help"
 			onpointerdown={onPointerDown}
 			onpointermove={onPointerMove}
 			onpointerup={onPointerEnd}
 			onpointercancel={onPointerEnd}
 			onlostpointercapture={onPointerEnd}
+			onkeydown={onViewportKeydown}
 		>
 			<div
 				class="world"
@@ -647,35 +788,35 @@
 				aria-label="Story panels. Use arrow keys to move between panels."
 				style={`transform: translate(${panX}px, ${panY}px) scale(${zoom});`}
 			>
-				{#each layout.nodes as node (node.panel.id)}
-					{@const active = node.panel.id === currentPanelId}
-					{@const accent = BRANCH_COLORS[node.branch]}
+				{#each displayNodes as item (item.id)}
 					<button
 						type="button"
 						role="treeitem"
 						data-node
-						data-node-id={node.panel.id}
-						class="node-btn group"
-						class:current={active}
+						data-node-id={item.id}
+						class="node-btn group {item.active ? 'current' : ''}"
 						disabled={disabled}
-						aria-selected={active ? 'true' : 'false'}
-						aria-current={active ? 'true' : undefined}
-						aria-level={node.layer + 1}
-						aria-label={`${nodeTitle(node)} — ${nodeBranchLabel(node)}, ${nodeSourceLabel(node)}${active ? ' (current panel)' : ''}`}
-						style={`left: ${node.x}px; top: ${node.y}px; width: ${NODE_W}px; height: ${NODE_H}px; --node-accent: ${accent};`}
-						onclick={() => selectNode(node.panel.id)}
-						onkeydown={(event) => onNodeKeydown(event, node)}
+						aria-selected={item.active ? 'true' : 'false'}
+						aria-current={item.active ? 'true' : undefined}
+						aria-level={item.node.layer + 1}
+						aria-label={`${item.title} — ${item.branchLabel}, ${item.sourceLabel}${item.active ? ' (current panel)' : ''}`}
+						style={`left: ${item.node.x}px; top: ${item.node.y}px; width: ${NODE_W}px; height: ${NODE_H}px; --node-accent: ${item.accent};`}
+						onclick={() => selectNode(item.id)}
+						onkeydown={(event) => onNodeKeydown(event, item.node)}
 					>
 						<span class="node-thumb">
-							<img src={node.panel.imageUrl} alt="" draggable="false" loading="lazy" />
+							<img src={item.node.panel.imageUrl} alt="" draggable="false" loading="lazy" />
 						</span>
+						{#if item.active}
+							<span class="node-current" aria-hidden="true">Current</span>
+						{/if}
 						<span class="node-meta">
-							<span class="node-branch">{nodeBranchLabel(node)}</span>
-							<span class="node-source">{node.panel.sourceType === 'upload' ? 'Upload' : 'Gen'}</span>
+							<span class="node-branch">{item.branchLabel}</span>
+							<span class="node-source">{item.branchShort}</span>
 						</span>
 						<span class="node-tip" aria-hidden="true">
-							<span class="node-tip-title">{nodeTitle(node)}</span>
-							<span class="node-tip-sub">{nodeBranchLabel(node)} · {nodeSourceLabel(node)}</span>
+							<span class="node-tip-title">{item.title}</span>
+							<span class="node-tip-sub">{item.branchLabel} · {item.sourceLabel}</span>
 						</span>
 					</button>
 				{/each}
@@ -703,7 +844,7 @@
 						d={edge.d}
 						fill="none"
 						stroke={edge.stroke}
-						stroke-width={edge.canonical ? 2 : 1.5}
+						stroke-width={edge.width}
 						stroke-dasharray={edge.dashed ? '5 5' : undefined}
 						stroke-linecap="round"
 						opacity={edge.opacity}
@@ -711,6 +852,24 @@
 					/>
 				{/each}
 			</svg>
+		</div>
+
+		<div class="legend" aria-hidden="true">
+			<span class="legend-item">
+				<svg width="18" height="8" viewBox="0 0 18 8"><path d="M1 4h15" stroke="#ff8a4c" stroke-width="2.2" stroke-linecap="round" /></svg>
+				Canon
+			</span>
+			<span class="legend-item">
+				<svg width="18" height="8" viewBox="0 0 18 8"><path d="M1 4h15" stroke="#9a93ae" stroke-width="1.8" stroke-dasharray="4 4" stroke-linecap="round" /></svg>
+				Alternate
+			</span>
+			<span class="legend-sep" aria-hidden="true"></span>
+			{#each LEGEND_BRANCHES as branch (branch.key)}
+				<span class="legend-item">
+					<span class="legend-dot" style={`background: ${branch.color}`}></span>
+					{branch.label}
+				</span>
+			{/each}
 		</div>
 
 		<div class="toolbar" role="toolbar" aria-label="Canvas controls">
@@ -730,19 +889,18 @@
 				aria-label="Zoom in">+</button
 			>
 			<span class="tool-sep" aria-hidden="true"></span>
-			<button type="button" class="tool-btn tool-fit" onclick={fitView} aria-label="Fit canvas to view"
-				>Fit</button
-			>
+			<button type="button" class="tool-btn tool-fit" onclick={fitView} aria-label="Fit canvas to view">Fit</button>
+			<button type="button" class="tool-btn tool-fit" onclick={resetView} aria-label="Reset view to current panel">Reset</button>
 		</div>
 
-		<p class="canvas-hint" aria-hidden="true">Drag to pan · Scroll to zoom</p>
+		<p class="canvas-hint" aria-hidden="true">Drag to pan · Pinch or scroll to zoom</p>
 	{/if}
 </div>
 
 <style>
 	.branch-canvas {
 		position: relative;
-		height: clamp(420px, 56vh, 500px);
+		height: clamp(420px, 56vh, 520px);
 		overflow: hidden;
 		background: var(--color-ink);
 		user-select: none;
@@ -755,6 +913,7 @@
 		overflow: hidden;
 		touch-action: none;
 		cursor: grab;
+		outline-offset: -3px;
 	}
 
 	.viewport.dragging {
@@ -767,6 +926,7 @@
 		top: 0;
 		transform-origin: 0 0;
 		will-change: transform;
+		z-index: 1;
 	}
 
 	.edge-layer {
@@ -774,6 +934,7 @@
 		inset: 0;
 		pointer-events: none;
 		overflow: visible;
+		z-index: 0;
 	}
 
 	.node-btn {
@@ -793,6 +954,17 @@
 			transform 140ms ease;
 	}
 
+	.node-btn::before {
+		content: '';
+		position: absolute;
+		inset: 0 0 auto 0;
+		z-index: 2;
+		height: 3px;
+		border-radius: 0.9rem 0.9rem 0 0;
+		background: var(--node-accent, var(--color-ember));
+		opacity: 0.85;
+	}
+
 	.node-btn:hover:not(:disabled) {
 		border-color: var(--node-accent, var(--color-ember));
 		transform: translateY(-2px);
@@ -807,7 +979,7 @@
 		border-color: var(--color-ember);
 		box-shadow:
 			0 0 0 2px var(--color-ember),
-			0 0 26px -6px rgba(255, 138, 76, 0.55);
+			0 0 30px -6px rgba(255, 138, 76, 0.6);
 	}
 
 	.node-thumb {
@@ -827,6 +999,23 @@
 		object-fit: cover;
 		user-select: none;
 		pointer-events: none;
+	}
+
+	.node-current {
+		position: absolute;
+		left: 0.4rem;
+		top: 0.45rem;
+		z-index: 3;
+		border-radius: 999px;
+		border: 1px solid rgba(255, 138, 76, 0.7);
+		background: rgba(12, 10, 19, 0.86);
+		padding: 0.1rem 0.42rem;
+		color: var(--color-ember);
+		font-size: 0.55rem;
+		font-weight: 800;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		backdrop-filter: blur(4px);
 	}
 
 	.node-meta {
@@ -906,8 +1095,8 @@
 
 	.toolbar {
 		position: absolute;
-		top: 0.7rem;
-		right: 0.7rem;
+		top: 0.65rem;
+		right: 0.65rem;
 		z-index: 10;
 		display: flex;
 		align-items: center;
@@ -915,7 +1104,7 @@
 		padding: 0.2rem;
 		border: 1px solid var(--color-line);
 		border-radius: 999px;
-		background: rgba(12, 10, 19, 0.82);
+		background: rgba(12, 10, 19, 0.86);
 		backdrop-filter: blur(8px);
 	}
 
@@ -923,14 +1112,14 @@
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		min-width: 1.75rem;
-		height: 1.75rem;
-		padding: 0 0.4rem;
+		min-width: 1.85rem;
+		height: 1.85rem;
+		padding: 0 0.45rem;
 		border: 1px solid transparent;
 		border-radius: 999px;
 		background: transparent;
 		color: var(--color-cream);
-		font-size: 0.78rem;
+		font-size: 0.8rem;
 		font-weight: 650;
 		line-height: 1;
 	}
@@ -946,7 +1135,7 @@
 
 	.tool-fit {
 		padding: 0 0.55rem;
-		font-size: 0.7rem;
+		font-size: 0.68rem;
 	}
 
 	.tool-sep {
@@ -965,25 +1154,84 @@
 		font-variant-numeric: tabular-nums;
 	}
 
+	.legend {
+		position: absolute;
+		left: 0.65rem;
+		bottom: 2.55rem;
+		z-index: 10;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.18rem 0.55rem;
+		max-width: calc(100% - 1.3rem);
+		pointer-events: none;
+		border: 1px solid var(--color-line-soft);
+		border-radius: 0.7rem;
+		background: rgba(12, 10, 19, 0.82);
+		padding: 0.28rem 0.55rem;
+		color: var(--color-muted);
+		font-size: 0.6rem;
+		font-weight: 650;
+		letter-spacing: 0.02em;
+		backdrop-filter: blur(6px);
+	}
+
+	.legend-item {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.25rem;
+		white-space: nowrap;
+	}
+
+	.legend-dot {
+		width: 0.45rem;
+		height: 0.45rem;
+		border-radius: 999px;
+	}
+
+	.legend-sep {
+		width: 1px;
+		height: 0.7rem;
+		background: var(--color-line);
+	}
+
 	.canvas-hint {
 		position: absolute;
-		left: 0.7rem;
-		bottom: 0.7rem;
+		left: 0.65rem;
+		bottom: 0.65rem;
 		z-index: 10;
 		pointer-events: none;
 		border: 1px solid var(--color-line-soft);
 		border-radius: 999px;
-		background: rgba(12, 10, 19, 0.78);
+		background: rgba(12, 10, 19, 0.82);
 		padding: 0.22rem 0.6rem;
 		color: var(--color-faint);
-		font-size: 0.64rem;
+		font-size: 0.63rem;
 		white-space: nowrap;
 		backdrop-filter: blur(6px);
 	}
 
 	@media (max-width: 420px) {
 		.branch-canvas {
-			height: 420px;
+			height: 440px;
+		}
+		.toolbar {
+			left: 0.65rem;
+			right: 0.65rem;
+			justify-content: center;
+		}
+		.canvas-hint {
+			font-size: 0.58rem;
+		}
+	}
+
+	@media (pointer: coarse) {
+		.tool-btn {
+			min-width: 2.75rem;
+			height: 2.75rem;
+		}
+		.tool-fit {
+			font-size: 0.72rem;
 		}
 	}
 

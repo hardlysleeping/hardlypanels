@@ -156,7 +156,7 @@ export interface ProjectTree {
 
 export interface ProviderInfo {
 	text: 'openrouter' | 'local' | 'mock';
-	image: 'fal' | 'local' | 'mock';
+	image: 'openrouter' | 'local' | 'mock';
 	textModel: string;
 	imageModel: string;
 	demo: boolean;
@@ -179,7 +179,6 @@ export interface SecretStatus {
 export interface SettingsResponse {
 	providers: ProviderInfo;
 	openrouterApiKey: SecretStatus;
-	falKey: SecretStatus;
 	textModel: string;
 	imageModel: string;
 	/** Which source the user has selected for ideas — may be `mock` until a key is saved. */
@@ -189,7 +188,7 @@ export interface SettingsResponse {
 	localTextModel: string;
 	localTextApiKey: SecretStatus;
 	/** Which source the user has selected for renders — may be `mock` until a key is saved. */
-	imageSource: 'fal' | 'local' | 'mock';
+	imageSource: 'openrouter' | 'local' | 'mock';
 	/** OpenAI-compatible image server used when renders run local. */
 	localImageBaseUrl: string;
 	localImageModel: string;
@@ -207,19 +206,17 @@ export interface SettingsResponse {
 
 export interface SettingsPatch {
 	openrouterApiKey?: string;
-	falKey?: string;
 	textModel?: string;
 	imageModel?: string;
 	textProvider?: 'openrouter' | 'local' | 'mock';
 	localTextBaseUrl?: string;
 	localTextModel?: string;
 	localTextApiKey?: string;
-	imageProvider?: 'fal' | 'local' | 'mock';
+	imageProvider?: 'openrouter' | 'local' | 'mock';
 	localImageBaseUrl?: string;
 	localImageModel?: string;
 	localImageApiKey?: string;
 	clearOpenRouterApiKey?: boolean;
-	clearFalKey?: boolean;
 	clearLocalTextApiKey?: boolean;
 	clearLocalImageApiKey?: boolean;
 }
@@ -228,7 +225,7 @@ export interface CustomIdeaResponse {
 	idea: BranchIdea;
 }
 
-export type ModelProvider = 'openrouter' | 'fal' | 'local-text' | 'local-image';
+export type ModelProvider = 'openrouter' | 'openrouter-image' | 'local-text' | 'local-image';
 
 export interface ModelOption {
 	/** Model id as the provider expects it (e.g. `google/gemini-2.5-flash-lite`). */

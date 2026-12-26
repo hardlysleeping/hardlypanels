@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { branchMeta, type GenerationDirection, type Render } from '@hardlypanels/shared';
 	import { errorMessage } from '#lib';
 	import { directionLabel } from '#lib/story.js';
@@ -27,6 +28,7 @@
 	let draft = $state('');
 	let actionError = $state('');
 	let acting = $state('');
+	let promptInputEl = $state<HTMLTextAreaElement | undefined>(undefined);
 
 	$effect(() => {
 		// Reset local editing state when the render itself changes (e.g. new rerender row).
@@ -35,10 +37,12 @@
 		actionError = '';
 	});
 
-	function openPromptEdit(): void {
+	async function openPromptEdit(): Promise<void> {
 		draft = render.promptUsed || idea?.description || '';
 		actionError = '';
 		editingPrompt = true;
+		await tick();
+		promptInputEl?.focus();
 	}
 
 	async function run(kind: 'choose' | 'branch' | 'rerender' | 'prompt', prompt?: string): Promise<void> {
@@ -56,36 +60,57 @@
 			acting = '';
 		}
 	}
+
+	function cancelPromptEdit(): void {
+		if (acting !== '') return;
+		editingPrompt = false;
+		actionError = '';
+	}
 </script>
 
-<article class="branch-card fade-in" data-branch={branchType} data-render-status={render.status}>
+<article
+	class="branch-card render-card fade-in"
+	data-branch={branchType}
+	data-render-status={render.status}
+	aria-busy={acting !== '' || render.status === 'pending' ? 'true' : undefined}
+>
 	{#if render.status === 'pending'}
-		<div class="shimmer flex aspect-square w-full flex-col items-center justify-center gap-3 px-8 text-muted">
-			<Spinner size={22} />
-			<span class="text-sm font-semibold">Rendering {sideLabel} panel…</span>
+		<div
+			class="shimmer flex aspect-square w-full flex-col items-center justify-center gap-3 px-8 text-muted"
+			role="status"
+			aria-live="polite"
+		>
+			<span class="grid h-12 w-12 place-items-center rounded-full bg-ink/70 text-ember"><Spinner size={22} /></span>
+			<span class="text-sm font-semibold text-cream">Rendering {sideLabel} panel…</span>
 			<span class="text-xs text-faint">Usually 10–30 seconds</span>
-			<ProgressStrip label="Rendering {sideLabel} panel" thin />
+			<div class="w-full max-w-[11rem]">
+				<ProgressStrip label={`Rendering ${sideLabel} panel`} thin />
+			</div>
 		</div>
 	{:else if render.status === 'failed'}
-		<div class="flex aspect-square w-full flex-col items-center justify-center gap-2 px-6 text-center">
+		<div class="flex aspect-square w-full flex-col items-center justify-center gap-2.5 bg-danger/[0.04] px-6 text-center">
+			<span class="grid h-11 w-11 place-items-center rounded-full border border-danger/40 bg-danger/10 text-base text-danger" aria-hidden="true">!</span>
 			<span class="chip chip-danger">Render failed</span>
-			<p class="text-sm leading-relaxed text-muted">{render.error || 'The image model did not return a panel.'}</p>
+			<p class="max-w-[16rem] text-sm leading-relaxed text-muted">{render.error || 'The image model did not return a panel.'}</p>
 		</div>
 	{:else if render.imageUrl}
 		<div class="relative">
 			<button
 				type="button"
-				class="block w-full cursor-zoom-in"
+				class="group relative block w-full cursor-zoom-in"
 				onclick={() => onPreview?.(render)}
 				aria-label={`Preview ${meta.label} branch render${idea?.title ? `: ${idea.title}` : ''} full size`}
 			>
 				<img
 					src={render.imageUrl}
 					alt={`${meta.label} branch render${idea?.title ? `: ${idea.title}` : ''}`}
-					class="aspect-square w-full object-cover"
+					class="aspect-square w-full object-cover transition duration-200 group-hover:opacity-95"
 					loading="lazy"
 				/>
-				<span class="absolute bottom-3 right-3 grid h-8 w-8 place-items-center rounded-full bg-ink/80 text-sm text-cream" aria-hidden="true">⤢</span>
+				<span
+					class="absolute bottom-3 right-3 grid h-9 w-9 place-items-center rounded-full border border-cream/15 bg-ink/80 text-sm text-cream"
+					aria-hidden="true">⤢</span
+				>
 			</button>
 			{#if render.selectedPanelId}
 				<span class="chip chip-ok absolute left-3 top-3">Canon</span>
@@ -100,11 +125,13 @@
 			<span class="chip shrink-0">{directionLabel(direction)}</span>
 		</div>
 		{#if idea?.description}
-			<p class="text-[0.88rem] leading-relaxed text-muted line-clamp-2">{idea.description}</p>
+			<p class="line-clamp-2 text-[0.88rem] leading-relaxed text-muted">{idea.description}</p>
 		{/if}
 
 		{#if actionError}
-			<p class="text-xs text-danger">{actionError}</p>
+			<p class="rounded-lg border border-danger/30 bg-danger/10 px-2.5 py-1.5 text-xs text-danger" role="alert">
+				{actionError}
+			</p>
 		{/if}
 
 		{#if editingPrompt}
@@ -120,11 +147,20 @@
 				}}
 			>
 				<label class="text-xs font-semibold text-muted" for={`prompt-${render.id}`}>Edit the render prompt</label>
-				<textarea id={`prompt-${render.id}`} class="field !py-2.5 text-[0.88rem]" bind:value={draft} rows="6" disabled={acting !== ''}></textarea>
+				<textarea
+					bind:this={promptInputEl}
+					id={`prompt-${render.id}`}
+					class="field !py-2.5 text-[0.88rem]"
+					bind:value={draft}
+					rows="6"
+					disabled={acting !== ''}
+				></textarea>
 				<div class="flex justify-end gap-2">
-					<button type="button" class="btn btn-quiet btn-sm" onclick={() => (editingPrompt = false)} disabled={acting !== ''}>Cancel</button>
+					<button type="button" class="btn btn-quiet btn-sm" onclick={cancelPromptEdit} disabled={acting !== ''}>
+						Cancel
+					</button>
 					<button type="submit" class="btn btn-primary btn-sm" disabled={acting !== '' || !draft.trim()}>
-						{acting === 'prompt' ? 'Rendering…' : 'Rerender with prompt'}
+						{#if acting === 'prompt'}<Spinner size={12} /> Rendering…{:else}Rerender with prompt{/if}
 					</button>
 				</div>
 			</form>
@@ -132,6 +168,7 @@
 			<div class="mt-auto flex flex-col gap-2 pt-1.5">
 				{#if render.status === 'done'}
 					<button
+						type="button"
 						class="btn btn-primary btn-block"
 						disabled={busy || acting !== ''}
 						onclick={() => run('choose')}
@@ -139,20 +176,49 @@
 							? 'Place this panel immediately before the current one and lead the story into it'
 							: 'Make this the current panel and get the next options'}
 					>
-						{acting === 'choose' ? 'Making it canon…' : isBefore ? 'Choose as previous' : 'Choose as next'}
+						{#if acting === 'choose'}
+							<Spinner size={13} /> Making it canon…
+						{:else if isBefore}
+							Choose as previous
+						{:else}
+							Choose as next
+						{/if}
 					</button>
 					<div class="flex flex-wrap items-center justify-between gap-1">
-						<button class="btn btn-quiet btn-sm" disabled={busy || acting !== ''} onclick={() => run('branch')} title="Make this the current panel without generating ideas yet">
+						<button
+							type="button"
+							class="btn btn-quiet btn-sm"
+							disabled={busy || acting !== ''}
+							onclick={() => run('branch')}
+							title="Make this the current panel without generating ideas yet"
+						>
 							{acting === 'branch' ? 'Opening…' : 'Branch from this'}
 						</button>
-						<button class="btn btn-quiet btn-sm" disabled={busy || acting !== ''} onclick={() => run('rerender')}>
+						<button
+							type="button"
+							class="btn btn-quiet btn-sm"
+							disabled={busy || acting !== ''}
+							onclick={() => run('rerender')}
+						>
 							{acting === 'rerender' ? 'Rendering…' : 'Rerender'}
 						</button>
-						<button class="btn btn-quiet btn-sm" disabled={busy || acting !== ''} onclick={openPromptEdit}>Edit prompt</button>
+						<button
+							type="button"
+							class="btn btn-quiet btn-sm"
+							disabled={busy || acting !== ''}
+							onclick={() => void openPromptEdit()}
+						>
+							Edit prompt
+						</button>
 					</div>
 				{:else if render.status === 'failed'}
-					<button class="btn btn-primary btn-block" disabled={busy || acting !== ''} onclick={() => run('rerender')}>
-						{acting === 'rerender' ? 'Rendering…' : 'Rerender'}
+					<button
+						type="button"
+						class="btn btn-primary btn-block"
+						disabled={busy || acting !== ''}
+						onclick={() => run('rerender')}
+					>
+						{#if acting === 'rerender'}<Spinner size={13} /> Rendering…{:else}Rerender{/if}
 					</button>
 				{:else}
 					<p class="py-2 text-center text-xs text-faint">Hold on — this branch is still rendering.</p>
@@ -161,3 +227,27 @@
 		{/if}
 	</div>
 </article>
+
+<style>
+	.render-card {
+		transition:
+			border-color 160ms ease,
+			box-shadow 160ms ease;
+	}
+	.render-card[data-render-status='done']:has(button:hover) {
+		border-color: var(--accent, var(--color-ember));
+	}
+	@media (pointer: coarse) {
+		.btn {
+			min-height: 2.75rem;
+		}
+		.btn-sm {
+			min-height: 2.75rem;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.render-card {
+			transition: none;
+		}
+	}
+</style>

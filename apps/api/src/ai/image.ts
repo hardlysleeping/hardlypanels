@@ -1,6 +1,6 @@
 import { branchMeta, type BranchType, type GenerationDirection, type StoryFormat } from '@hardlypanels/shared';
 import { safeErrorMessage } from '../utils/errors.js';
-import type { AppConfig } from '../env.js';
+import { openrouterApiBase, type AppConfig } from '../env.js';
 
 export interface ImageEditInput {
 	sourceDataUrl: string;
@@ -29,7 +29,7 @@ export interface ImageEditResult {
 }
 
 export interface ImageProvider {
-	name: 'fal' | 'local' | 'mock';
+	name: 'openrouter' | 'local' | 'mock';
 	edit(input: ImageEditInput): Promise<ImageEditResult>;
 }
 
@@ -161,93 +161,144 @@ export function createMockImageProvider(): ImageProvider {
 	};
 }
 
+function extFromMediaType(mediaType: unknown): string | null {
+	if (typeof mediaType !== 'string') return null;
+	const mt = mediaType.toLowerCase();
+	if (mt.includes('png')) return 'png';
+	if (mt.includes('jpeg') || mt.includes('jpg')) return 'jpg';
+	if (mt.includes('webp')) return 'webp';
+	if (mt.includes('svg')) return 'svg';
+	return null;
+}
+
 function extFromContentType(contentType: string | null, url: string): string {
-	const ct = (contentType || '').toLowerCase();
-	if (ct.includes('png')) return 'png';
-	if (ct.includes('jpeg') || ct.includes('jpg')) return 'jpg';
-	if (ct.includes('webp')) return 'webp';
-	if (ct.includes('svg')) return 'svg';
+	const known = extFromMediaType(contentType);
+	if (known) return known;
 	const match = /\.([a-z0-9]{2,5})(?:\?|$)/i.exec(url);
 	return match ? match[1].toLowerCase() : 'png';
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function falFetch(url: string, init: RequestInit, timeoutMs = 30_000): Promise<Response> {
-	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), timeoutMs);
-	try {
-		return await fetch(url, { ...init, signal: controller.signal });
-	} catch (err) {
-		if (err instanceof Error && err.name === 'AbortError') throw new Error('Image model request timed out');
-		throw new Error(safeErrorMessage(err));
-	} finally {
-		clearTimeout(timer);
-	}
+function sanitizeOpenRouterDetail(detail: string, apiKey: string): string {
+	let clean = detail;
+	if (apiKey) clean = clean.split(apiKey).join('[redacted]');
+	return clean
+		.replace(/data:[a-z0-9.+-]+\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+/gi, '[image]')
+		.replace(/(Bearer|Key)\s+[A-Za-z0-9._\-]+/gi, '$1 [redacted]')
+		.replace(/\s+/g, ' ')
+		.trim()
+		.slice(0, 240);
 }
 
-export function createFalImageProvider(config: AppConfig): ImageProvider {
-	const auth = { authorization: `Key ${config.falKey}` };
+function openRouterImageFailure(status: number, rawDetail: string, apiKey: string): Error {
+	if (status === 401) return new Error('OpenRouter rejected the API key (401) — check the key in Settings');
+	if (status === 402) return new Error('OpenRouter account has insufficient credits for image generation (402)');
+	if (status === 403) return new Error('OpenRouter refused the image request (403) — check the API key and its limits');
+	if (status === 429) return new Error('OpenRouter rate-limited the image request (429) — try again in a moment');
+	const detail = sanitizeOpenRouterDetail(rawDetail, apiKey);
+	return new Error(`OpenRouter image request failed (${status})${detail ? `: ${detail}` : ''}`);
+}
+
+export function createOpenRouterImageProvider(config: AppConfig): ImageProvider {
+	const baseUrl = config.openrouterBaseUrl.replace(/\/+$/, '');
+	const endpoint = `${openrouterApiBase(config)}/images`;
+	const apiKey = config.openrouterApiKey;
+	const defaultModel = 'google/gemini-3.1-flash-lite-image';
 	return {
-		name: 'fal',
+		name: 'openrouter',
 		async edit(input) {
-			const model = config.imageModel;
-			const submit = await falFetch(
-				`https://queue.fal.run/${model}`,
-				{
+			const model = config.imageModel.trim() || config.defaultImageModel || defaultModel;
+			const format: StoryFormat =
+				input.format === 'webtoon' || input.meta?.format === 'webtoon' ? 'webtoon' : 'panel';
+			const inputReferences: Array<{ type: 'image_url'; image_url: { url: string } }> = [
+				{ type: 'image_url', image_url: { url: input.sourceDataUrl } }
+			];
+			if (input.referenceDataUrl) {
+				inputReferences.push({ type: 'image_url', image_url: { url: input.referenceDataUrl } });
+			}
+
+			let res: Response;
+			try {
+				res = await fetch(endpoint, {
 					method: 'POST',
-					headers: { ...auth, 'content-type': 'application/json' },
+					headers: {
+						authorization: `Bearer ${apiKey}`,
+						'content-type': 'application/json'
+					},
 					body: JSON.stringify({
+						model,
 						prompt: input.prompt,
-						image_urls: input.referenceDataUrl
-							? [input.sourceDataUrl, input.referenceDataUrl]
-							: [input.sourceDataUrl],
-						num_images: 1
-					})
-				},
-				60_000
-			);
-			if (!submit.ok) {
-				const detail = (await submit.text().catch(() => '')).slice(0, 240);
-				throw new Error(`Image model submit failed (${submit.status})${detail ? `: ${detail}` : ''}`);
-			}
-			const ticket = (await submit.json()) as {
-				request_id?: string;
-				status_url?: string;
-				response_url?: string;
-			};
-			if (!ticket.request_id || !ticket.response_url) throw new Error('Image model returned no request ticket');
-			const statusUrl = ticket.status_url ?? `https://queue.fal.run/${model}/requests/${ticket.request_id}/status`;
-
-			const deadline = Date.now() + 180_000;
-			while (Date.now() < deadline) {
-				await sleep(1500);
-				const poll = await falFetch(statusUrl, { headers: auth }, 20_000);
-				if (!poll.ok) throw new Error(`Image model status check failed (${poll.status})`);
-				const state = (await poll.json()) as { status?: string; error?: unknown };
-				if (state.status === 'COMPLETED') break;
-				if (state.status === 'FAILED' || state.error) {
-					throw new Error(`Image model job failed: ${safeErrorMessage(state.error ?? 'unknown')}`);
+						input_references: inputReferences,
+						aspect_ratio: format === 'webtoon' ? '9:16' : '1:1',
+						n: 1,
+						response_format: 'b64_json'
+					}),
+					signal: AbortSignal.timeout(180_000)
+				});
+			} catch (err) {
+				if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+					throw new Error('OpenRouter image request timed out — try again');
 				}
+				if (err instanceof TypeError) {
+					throw new Error(`Could not reach OpenRouter at ${baseUrl}. Check the connection and try again.`);
+				}
+				throw new Error(safeErrorMessage(err));
 			}
 
-			const result = await falFetch(ticket.response_url, { headers: auth }, 30_000);
-			if (!result.ok) {
-				const detail = (await result.text().catch(() => '')).slice(0, 240);
-				throw new Error(`Image model result failed (${result.status})${detail ? `: ${detail}` : ''}`);
+			if (!res.ok) {
+				const rawDetail = await res.text().catch(() => '');
+				throw openRouterImageFailure(res.status, rawDetail, apiKey);
 			}
-			const payload = (await result.json()) as {
-				images?: Array<{ url?: string }>;
-				image?: { url?: string };
-			};
-			const imageUrl = payload.images?.[0]?.url ?? payload.image?.url;
-			if (!imageUrl) throw new Error('Image model returned no image');
 
-			const download = await falFetch(imageUrl, {}, 60_000);
-			if (!download.ok) throw new Error(`Could not download rendered image (${download.status})`);
-			const buffer = Buffer.from(await download.arrayBuffer());
-			const ext = extFromContentType(download.headers.get('content-type'), imageUrl);
-			return { data: buffer, ext, costUsd: 0.009 };
+			const payload = (await res.json().catch(() => null)) as {
+				data?: Array<{ b64_json?: unknown; url?: unknown; media_type?: unknown }>;
+				usage?: { cost?: unknown };
+			} | null;
+			const costValue = Number(payload?.usage?.cost);
+			const costUsd = Number.isFinite(costValue) && costValue > 0 ? costValue : 0;
+			const first = payload?.data?.[0];
+
+			if (typeof first?.b64_json === 'string' && first.b64_json.trim()) {
+				const b64 = first.b64_json.trim().replace(/^data:[^,]*,/, '');
+				const data = Buffer.from(b64, 'base64');
+				if (data.length === 0) throw new Error('OpenRouter returned an empty image');
+				const ext = extFromMediaType(first.media_type) ?? extFromBuffer(data);
+				return { data, ext, costUsd };
+			}
+
+			if (typeof first?.url === 'string' && first.url.trim()) {
+				const url = first.url.trim();
+				let data: Buffer;
+				let ext: string;
+				if (/^data:/i.test(url)) {
+					const comma = url.indexOf(',');
+					if (comma < 0) throw new Error('Could not download rendered image (invalid data URL)');
+					const meta = url.slice(0, comma);
+					const raw = url.slice(comma + 1);
+					data = meta.includes(';base64') ? Buffer.from(raw, 'base64') : Buffer.from(decodeURIComponent(raw), 'utf8');
+					ext = extFromMediaType(meta.split(';')[0]) ?? extFromBuffer(data);
+				} else {
+					let download: Response;
+					try {
+						download = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+					} catch (err) {
+						const aborted =
+							err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+						throw new Error(
+							aborted ? 'Could not download rendered image (timed out)' : 'Could not download rendered image (network error)'
+						);
+					}
+					if (!download.ok) throw new Error(`Could not download rendered image (${download.status})`);
+					data = Buffer.from(await download.arrayBuffer());
+					ext =
+						extFromMediaType(first.media_type) ??
+						extFromMediaType(download.headers.get('content-type')) ??
+						extFromContentType(download.headers.get('content-type'), url);
+				}
+				if (data.length === 0) throw new Error('OpenRouter returned an empty image');
+				return { data, ext, costUsd };
+			}
+
+			throw new Error('OpenRouter returned no image (expected data[0].b64_json or data[0].url)');
 		}
 	};
 }
@@ -347,7 +398,7 @@ export function createLocalImageProvider(config: AppConfig): ImageProvider {
 }
 
 export function createImageProvider(config: AppConfig): ImageProvider {
-	if (config.imageProvider === 'fal') return createFalImageProvider(config);
+	if (config.imageProvider === 'openrouter') return createOpenRouterImageProvider(config);
 	if (config.imageProvider === 'local') return createLocalImageProvider(config);
 	return createMockImageProvider();
 }

@@ -4,8 +4,8 @@ import { fileURLToPath } from 'node:url';
 const ROOT_DIR = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 
 export const DEFAULT_TEXT_MODEL = 'google/gemini-2.5-flash-lite';
-export const DEFAULT_IMAGE_MODEL = 'blackforestlabs/flux-3/klein/edit-image';
-export const DEFAULT_OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
+export const DEFAULT_IMAGE_MODEL = 'google/gemini-3.1-flash-lite-image';
+export const DEFAULT_OPENROUTER_BASE_URL = 'https://openrouter.ai';
 export const DEFAULT_LOCAL_TEXT_BASE_URL = 'http://127.0.0.1:1234/v1';
 export const DEFAULT_LOCAL_IMAGE_BASE_URL = 'http://127.0.0.1:8080/v1';
 
@@ -15,10 +15,10 @@ export interface AppConfig {
 	host: string;
 	port: number;
 	textProvider: 'openrouter' | 'local' | 'mock';
-	imageProvider: 'fal' | 'local' | 'mock';
+	imageProvider: 'openrouter' | 'local' | 'mock';
 	/** Explicit env override, kept so in-app settings can re-resolve providers without env losing its pin. */
 	textProviderOverride: 'openrouter' | 'local' | 'mock' | null;
-	imageProviderOverride: 'fal' | 'local' | 'mock' | null;
+	imageProviderOverride: 'openrouter' | 'local' | 'mock' | null;
 	textModel: string;
 	imageModel: string;
 	defaultTextModel: string;
@@ -31,8 +31,13 @@ export interface AppConfig {
 	localImageApiKey: string;
 	openrouterApiKey: string;
 	openrouterBaseUrl: string;
-	falKey: string;
 	publicBaseUrl: string;
+}
+
+/** Full OpenRouter API prefix; accepts either the origin or a legacy base URL already ending in /api/v1. */
+export function openrouterApiBase(config: Pick<AppConfig, 'openrouterBaseUrl'>): string {
+	const root = config.openrouterBaseUrl.replace(/\/+$/, '').replace(/\/api\/v1$/i, '');
+	return `${root}/api/v1`;
 }
 
 type Env = Record<string, string | undefined>;
@@ -43,7 +48,6 @@ function pick(value: string | undefined): string {
 
 export function resolveConfig(env: Env = process.env): AppConfig {
 	const openrouterApiKey = pick(env.OPENROUTER_API_KEY);
-	const falKey = pick(env.FAL_KEY);
 
 	let textProviderOverride: AppConfig['textProviderOverride'] = null;
 	let textProvider: AppConfig['textProvider'];
@@ -61,20 +65,21 @@ export function resolveConfig(env: Env = process.env): AppConfig {
 		textProvider = openrouterApiKey ? 'openrouter' : 'mock';
 	}
 
+	const requestedImageProvider = pick(env.IMAGE_PROVIDER);
 	let imageProviderOverride: AppConfig['imageProviderOverride'] = null;
 	let imageProvider: AppConfig['imageProvider'];
-	if (pick(env.IMAGE_PROVIDER) === 'mock') {
+	if (requestedImageProvider === 'mock') {
 		imageProviderOverride = 'mock';
 		imageProvider = 'mock';
-	} else if (pick(env.IMAGE_PROVIDER) === 'local') {
+	} else if (requestedImageProvider === 'local') {
 		imageProviderOverride = 'local';
 		imageProvider = 'local';
-	} else if (pick(env.IMAGE_PROVIDER) === 'fal') {
-		if (!falKey) throw new Error('IMAGE_PROVIDER=fal requires FAL_KEY');
-		imageProviderOverride = 'fal';
-		imageProvider = 'fal';
+	} else if (requestedImageProvider === 'openrouter' || requestedImageProvider === 'fal') {
+		// Legacy IMAGE_PROVIDER=fal maps to OpenRouter; no FAL_KEY is read or required.
+		imageProviderOverride = 'openrouter';
+		imageProvider = openrouterApiKey ? 'openrouter' : 'mock';
 	} else {
-		imageProvider = falKey ? 'fal' : 'mock';
+		imageProvider = openrouterApiKey ? 'openrouter' : 'mock';
 	}
 
 	const port = Number.parseInt(pick(env.PORT) || '8787', 10);
@@ -100,7 +105,6 @@ export function resolveConfig(env: Env = process.env): AppConfig {
 		localImageApiKey: pick(env.LOCAL_IMAGE_API_KEY),
 		openrouterApiKey,
 		openrouterBaseUrl: (pick(env.OPENROUTER_BASE_URL) || DEFAULT_OPENROUTER_BASE_URL).replace(/\/+$/, ''),
-		falKey,
 		publicBaseUrl: (pick(env.PUBLIC_BASE_URL) || `http://${pick(env.HOST) || '127.0.0.1'}:${Number.isFinite(port) && port > 0 ? port : 8787}`).replace(/\/+$/, '')
 	};
 }

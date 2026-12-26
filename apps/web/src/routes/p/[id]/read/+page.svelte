@@ -15,6 +15,8 @@
 	let lightboxIndex = $state<number | null>(null);
 	let stitching = $state(false);
 	let stitchError = $state('');
+	let stitchLoaded = $state(0);
+	let stitchTotal = $state(0);
 
 	function allNodes(roots: TreePanel[]): TreePanel[] {
 		const out: TreePanel[] = [];
@@ -64,11 +66,19 @@
 		if (stitching || pathSteps.length === 0) return;
 		stitching = true;
 		stitchError = '';
+		stitchLoaded = 0;
+		stitchTotal = pathSteps.length;
 		try {
 			// 1200px gives a crisp downloadable strip even if the display column is 680px.
 			const blob = await stitchPanelsToPng(
 				pathSteps.map((step) => step.panel.imageUrl),
-				{ width: 1200 }
+				{
+					width: 1200,
+					onProgress: (done, total) => {
+						stitchLoaded = done;
+						stitchTotal = total;
+					}
+				}
 			);
 			const objectUrl = URL.createObjectURL(blob);
 			const anchor = document.createElement('a');
@@ -92,46 +102,77 @@
 </svelte:head>
 
 <div class="min-h-dvh">
-	<header class="sticky top-0 z-20 border-b border-line-soft/80 bg-ink/85 backdrop-blur-md">
-		<div class="mx-auto flex max-w-3xl items-center gap-3 px-4 py-3 sm:px-6">
-			<a href={`/p/${projectId}`} class="flex items-center gap-2 text-cream transition hover:text-ember" aria-label="Back to the workspace">
-				<BrandMark size={26} />
-				<span class="display text-[1.35rem] leading-none">Reader</span>
-			</a>
-			<span class="ml-auto flex items-center gap-2">
-				{#if isWebtoon && pathSteps.length > 0}
-					<span class="chip chip-ember hidden sm:inline-flex">Vertical strip</span>
-				{/if}
-				{#if pathSteps.length > 0}
-					<span class="chip">{pathSteps.length} {pathSteps.length === 1 ? 'panel' : 'panels'}</span>
-				{/if}
-				<a href={`/p/${projectId}`} class="btn btn-sm">← Workspace</a>
-			</span>
+	<header class="sticky top-0 z-20 border-b border-line-soft/80 bg-ink/90 backdrop-blur-md">
+		<div class="mx-auto max-w-4xl px-4 sm:px-6">
+			<div class="flex items-center gap-2 py-2.5 sm:gap-3">
+				<a
+					href={`/p/${projectId}`}
+					class="flex min-h-11 shrink-0 items-center gap-2 text-cream transition hover:text-ember"
+					aria-label="Back to the workspace"
+				>
+					<BrandMark size={24} class="sm:hidden" />
+					<BrandMark size={26} class="hidden sm:block" />
+					<span class="display text-[1.3rem] leading-none">Reader</span>
+				</a>
+				<span class="ml-auto flex shrink-0 items-center gap-1.5">
+					<a href={`/p/${projectId}`} class="btn btn-sm min-h-11">← Workspace</a>
+				</span>
+			</div>
+			{#if tree}
+				<div class="no-scrollbar flex items-center gap-2 overflow-x-auto border-t border-line-soft/60 py-2">
+					<p class="min-w-0 flex-1 truncate text-xs font-medium text-muted" title={tree.project.title}>
+						{tree.project.title}
+					</p>
+					{#if isWebtoon}
+						<span class="chip chip-ember shrink-0">Vertical strip</span>
+					{/if}
+					{#if pathSteps.length > 0}
+						<span class="chip shrink-0">{pathSteps.length} {pathSteps.length === 1 ? 'panel' : 'panels'}</span>
+					{/if}
+				</div>
+			{/if}
 		</div>
 	</header>
 
 	<main
-		class={`mx-auto w-full pb-24 pt-6 ${isWebtoon ? 'max-w-[760px] px-0 sm:px-6' : 'max-w-3xl px-4 sm:px-6'}`}
+		class={`mx-auto w-full pb-24 pt-5 sm:pt-6 ${isWebtoon ? 'max-w-[760px] px-0 sm:px-6' : 'max-w-3xl px-4 sm:px-6'}`}
 	>
 		{#if !loaded}
-			<div class="flex flex-col items-center gap-3 py-20 text-muted" role="status">
-				<Spinner size={22} />
-				<span class="text-sm">Building the reader…</span>
+			<div role="status" aria-live="polite">
+				<span class="sr-only">Building the reader…</span>
+				<div class="px-4 sm:px-0" aria-hidden="true">
+					<div class="space-y-2.5">
+						<div class="h-3 w-24 rounded bg-surface-2"></div>
+						<div class="h-10 w-3/4 rounded-lg bg-surface-2"></div>
+						<div class="h-4 w-1/2 rounded bg-surface-2"></div>
+					</div>
+					<div class="mt-5 space-y-2.5">
+						{#each [1, 2] as n (n)}
+							<div class="shimmer aspect-[4/3] w-full rounded-2xl"></div>
+							<div class="h-4 w-1/3 rounded bg-surface-2"></div>
+							<div class="h-3 w-2/3 rounded bg-surface-2"></div>
+						{/each}
+					</div>
+				</div>
 			</div>
 		{:else if loadError}
-			<div class="card flex max-w-md flex-col items-start gap-3 p-5" role="alert">
-				<p class="text-sm font-semibold text-cream">Could not open the reader.</p>
-				<p class="text-sm text-danger">{loadError}</p>
-				<div class="flex gap-2">
-					<button class="btn btn-sm btn-primary" onclick={load}>Try again</button>
-					<a class="btn btn-sm" href={`/p/${projectId}`}>Back to workspace</a>
+			<div class="px-4 sm:px-0">
+				<div class="card mx-auto mt-8 flex max-w-md flex-col items-start gap-3 p-5" role="alert">
+					<p class="text-sm font-semibold text-cream">Could not open the reader.</p>
+					<p class="text-sm text-danger">{loadError}</p>
+					<div class="flex flex-wrap gap-2">
+						<button type="button" class="btn btn-sm btn-primary min-h-11" onclick={() => void load()}>
+							Try again
+						</button>
+						<a class="btn btn-sm min-h-11" href={`/p/${projectId}`}>Back to workspace</a>
+					</div>
 				</div>
 			</div>
 		{:else if tree}
 			<div class={`mb-5 ${isWebtoon ? 'px-4 sm:px-0' : ''}`}>
-				<p class="text-[11px] font-bold uppercase tracking-[0.16em] text-ember">Chosen path</p>
-				<h1 class="display mt-1 text-5xl">{tree.project.title}</h1>
-				<p class="mt-2 text-sm text-muted">
+				<p class="eyebrow">Chosen path</p>
+				<h1 class="display mt-1 text-[2.35rem] sm:text-5xl">{tree.project.title}</h1>
+				<p class="mt-2 text-sm leading-relaxed text-muted">
 					{pathSteps.length} {pathSteps.length === 1 ? 'panel' : 'panels'} in this story, read in order.
 					{#if panelCount > pathSteps.length}
 						· {panelCount - pathSteps.length} other {panelCount - pathSteps.length === 1 ? 'branch stays' : 'branches stay'} in the workspace timeline.
@@ -141,18 +182,21 @@
 					<div class="mt-4 flex flex-wrap items-center gap-2">
 						<button
 							type="button"
-							class="btn btn-primary btn-sm"
-							onclick={downloadStrip}
+							class="btn btn-primary btn-sm min-h-11"
+							onclick={() => void downloadStrip()}
 							disabled={stitching}
+							aria-busy={stitching ? 'true' : undefined}
 						>
-							{stitching ? 'Stitching strip…' : 'Download stitched strip (.png)'}
+							{#if stitching}<Spinner size={14} /> Stitching strip…{:else}Download stitched strip (.png){/if}
 						</button>
 						{#if stitching}
-							<span class="text-xs text-faint">Stacking {pathSteps.length} {pathSteps.length === 1 ? 'panel' : 'panels'}…</span>
+							<span class="text-xs text-faint" role="status" aria-live="polite">
+								Stacking {stitchLoaded} of {stitchTotal || pathSteps.length} {pathSteps.length === 1 ? 'panel' : 'panels'}…
+							</span>
 						{/if}
 					</div>
 					{#if stitchError}
-						<p class="mt-2 text-sm text-danger" role="alert">{stitchError}</p>
+						<p class="notice notice-error mt-2" role="alert">{stitchError}</p>
 					{/if}
 				{/if}
 			</div>
@@ -162,7 +206,7 @@
 					<div class="card flex flex-col items-center gap-2 px-6 py-12 text-center">
 						<p class="text-sm font-semibold text-cream">Nothing chosen yet.</p>
 						<p class="max-w-xs text-sm text-faint">Upload a panel and choose a render to start the story.</p>
-						<a href={`/p/${projectId}`} class="btn btn-primary btn-sm mt-2">Go to workspace</a>
+						<a href={`/p/${projectId}`} class="btn btn-primary btn-sm mt-2 min-h-11">Go to workspace</a>
 					</div>
 				</div>
 			{:else if isWebtoon}
@@ -187,12 +231,15 @@
 				</div>
 
 				<div class="px-4 sm:px-0">
-					<details class="card mt-6 px-4 py-3 sm:px-5">
-						<summary class="cursor-pointer text-sm font-semibold text-cream">Panel notes</summary>
-						<ol class="mt-4 flex flex-col gap-4">
+					<details class="card mt-6 overflow-hidden px-4 sm:px-5">
+						<summary class="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 py-3 text-sm font-semibold text-cream [&::-webkit-details-marker]:hidden">
+							<span>Panel notes</span>
+							<span class="text-xs font-normal text-faint">Scene, tone and branch</span>
+						</summary>
+						<ol class="flex flex-col gap-4 border-t border-line-soft pb-1 pt-4">
 							{#each pathSteps as step, index (step.panel.id)}
 								<li data-branch={step.branch}>
-									<div class="flex items-center gap-2">
+									<div class="flex flex-wrap items-center gap-2">
 										<span class="display text-2xl text-ember">{String(index + 1).padStart(2, '0')}</span>
 										<span class="branch-tag text-[11px] font-bold uppercase tracking-[0.12em]">{branchLabel(step.branch)}</span>
 										{#if step.tone}<span class="chip">{step.tone}</span>{/if}
@@ -213,7 +260,7 @@
 					<div class="mt-10 flex flex-col items-center gap-2 rounded-2xl border border-dashed border-line px-4 py-6 text-center">
 						<p class="text-sm font-semibold text-cream">End of the chosen path.</p>
 						<p class="max-w-sm text-xs leading-relaxed text-faint">Continue the story from the workspace — generate the next options, or add your own custom branch.</p>
-						<a href={`/p/${projectId}`} class="btn btn-primary btn-sm mt-1">Continue the story →</a>
+						<a href={`/p/${projectId}`} class="btn btn-primary btn-sm mt-1 min-h-11">Continue the story →</a>
 					</div>
 				</div>
 			{:else}
@@ -231,11 +278,16 @@
 										src={step.panel.imageUrl}
 										alt={`Panel ${index + 1}: ${step.title}`}
 										class="block max-h-[75vh] w-full bg-ink-2 object-contain"
+										loading={index < 2 ? 'eager' : 'lazy'}
+										decoding="async"
 									/>
-									<span class="absolute bottom-3 right-3 grid h-8 w-8 place-items-center rounded-full bg-ink/80 text-sm text-cream" aria-hidden="true">⤢</span>
+									<span
+										class="absolute bottom-3 right-3 grid h-9 w-9 place-items-center rounded-full border border-cream/15 bg-ink/80 text-sm text-cream"
+										aria-hidden="true"
+									>⤢</span>
 								</button>
 								<div class="mt-3 flex flex-col gap-1.5 px-1">
-									<div class="flex items-center gap-2">
+									<div class="flex flex-wrap items-center gap-2">
 										<span class="display text-2xl text-ember">{String(index + 1).padStart(2, '0')}</span>
 										<span class="branch-tag text-[11px] font-bold uppercase tracking-[0.12em]">{branchLabel(step.branch)}</span>
 										{#if step.tone}<span class="chip">{step.tone}</span>{/if}
@@ -257,7 +309,7 @@
 				<div class="mt-10 flex flex-col items-center gap-2 rounded-2xl border border-dashed border-line px-4 py-6 text-center">
 					<p class="text-sm font-semibold text-cream">End of the chosen path.</p>
 					<p class="max-w-sm text-xs leading-relaxed text-faint">Continue the story from the workspace — generate the next options, or add your own custom branch.</p>
-					<a href={`/p/${projectId}`} class="btn btn-primary btn-sm mt-1">Continue the story →</a>
+					<a href={`/p/${projectId}`} class="btn btn-primary btn-sm mt-1 min-h-11">Continue the story →</a>
 				</div>
 			{/if}
 		{/if}
@@ -291,6 +343,10 @@
 		border: 0;
 		background: transparent;
 		line-height: 0;
+	}
+
+	.strip-panel:focus-visible {
+		outline-offset: -3px;
 	}
 
 	.strip-img {

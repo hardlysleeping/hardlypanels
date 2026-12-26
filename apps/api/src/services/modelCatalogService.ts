@@ -1,5 +1,5 @@
 import type { ModelOption, ModelProvider, ModelsResponse } from '@hardlypanels/shared';
-import type { AppConfig } from '../env.js';
+import { openrouterApiBase, type AppConfig } from '../env.js';
 
 const FALLBACK_OPENROUTER: ModelOption[] = [
 	{ id: 'google/gemini-2.5-flash-lite', name: 'Google: Gemini 2.5 Flash Lite' },
@@ -11,16 +11,12 @@ const FALLBACK_OPENROUTER: ModelOption[] = [
 	{ id: 'meta-llama/llama-4-maverick', name: 'Meta: Llama 4 Maverick' }
 ];
 
-const FALLBACK_FAL: ModelOption[] = [
-	{ id: 'blackforestlabs/flux-3/klein/edit-image', name: 'FLUX.3 Klein Image Editing' },
-	{ id: 'blackforestlabs/flux-3.1/edit-image', name: 'Flux 3.1 Image' },
-	{ id: 'blackforestlabs/flux-3/edit-image', name: 'Flux 3 Image' },
-	{ id: 'fal-ai/flux-2-pro/edit', name: 'FLUX 2 Pro Edit' },
-	{ id: 'fal-ai/flux-pro/kontext', name: 'FLUX.1 Kontext [pro]' },
-	{ id: 'fal-ai/nano-banana/edit', name: 'Nano Banana' },
-	{ id: 'google/nano-banana-3/edit', name: 'Nano Banana 3 Edit' },
-	{ id: 'bytedance/seedream/v5.5/edit', name: 'Seedream 5.5 Edit' },
-	{ id: 'openai/gpt-image-2/edit', name: 'GPT Image 2' }
+const FALLBACK_OPENROUTER_IMAGE: ModelOption[] = [
+	{ id: 'google/gemini-3.1-flash-lite-image', name: 'Google: Gemini 3.1 Flash Lite Image' },
+	{ id: 'google/gemini-3.1-flash-image', name: 'Google: Gemini 3.1 Flash Image' },
+	{ id: 'google/gemini-2.5-flash-image', name: 'Google: Gemini 2.5 Flash Image' },
+	{ id: 'black-forest-labs/flux-3-image-klein', name: 'Black Forest Labs: FLUX 3 Image Klein' },
+	{ id: 'bytedance-seed/seedream-5-0-flash', name: 'ByteDance Seed: Seedream 5.0 Flash' }
 ];
 
 const LIVE_TTL_MS = 30 * 60 * 1000;
@@ -84,25 +80,55 @@ function parseOpenRouter(data: unknown): ModelOption[] {
 	return options;
 }
 
-function parseFal(data: unknown): ModelOption[] {
-	const rows = (data as { models?: unknown })?.models;
+function inputReferenceMax(value: unknown): number {
+	if (value === true) return 1;
+	if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+	if (Array.isArray(value)) return value.length;
+	if (value && typeof value === 'object') {
+		const obj = value as Record<string, unknown>;
+		for (const key of ['max', 'max_items', 'maxItems', 'limit', 'max_count']) {
+			const num = Number(obj[key]);
+			if (obj[key] !== undefined && Number.isFinite(num)) return num;
+		}
+		if (obj.supported === true) return 1;
+	}
+	return 0;
+}
+
+function parseOpenRouterImage(data: unknown): ModelOption[] {
+	const rows = (data as { data?: unknown })?.data;
 	if (!Array.isArray(rows)) return [];
 	const options: ModelOption[] = [];
 	for (const row of rows) {
 		if (!row || typeof row !== 'object') continue;
 		const item = row as {
-			endpoint_id?: unknown;
-			metadata?: { display_name?: unknown; category?: unknown; status?: unknown };
+			id?: unknown;
+			name?: unknown;
+			architecture?: { output_modalities?: unknown };
+			output_modalities?: unknown;
+			supported_parameters?: unknown;
 		};
-		if (typeof item.endpoint_id !== 'string') continue;
-		const meta = item.metadata ?? {};
-		if (typeof meta.status === 'string' && meta.status !== 'active') continue;
-		// The app edits a source panel, so image-to-image models are the useful ones.
-		if (meta.category !== 'image-to-image') continue;
-		options.push({
-			id: item.endpoint_id,
-			name: typeof meta.display_name === 'string' && meta.display_name.trim() ? meta.display_name : item.endpoint_id
-		});
+		if (typeof item.id !== 'string' || !item.id.trim()) continue;
+		const outputs = Array.isArray(item.architecture?.output_modalities)
+			? item.architecture!.output_modalities
+			: Array.isArray(item.output_modalities)
+				? item.output_modalities
+				: [];
+		if (!outputs.includes('image')) continue;
+		const supported = item.supported_parameters;
+		let references = 0;
+		if (supported && typeof supported === 'object' && !Array.isArray(supported)) {
+			references = inputReferenceMax((supported as Record<string, unknown>).input_references);
+		} else if (Array.isArray(supported)) {
+			for (const entry of supported) {
+				if (typeof entry === 'string' && entry === 'input_references') references = Math.max(references, 1);
+				else if (entry && typeof entry === 'object' && (entry as Record<string, unknown>).name === 'input_references') {
+					references = Math.max(references, inputReferenceMax(entry));
+				}
+			}
+		}
+		if (references < 1) continue;
+		options.push({ id: item.id, name: typeof item.name === 'string' && item.name.trim() ? item.name : item.id });
 	}
 	return options;
 }
@@ -128,7 +154,7 @@ export class ModelCatalogService {
 				? `local-text:${config.localTextBaseUrl}`
 				: provider === 'local-image'
 					? `local-image:${config.localImageBaseUrl}`
-					: provider;
+					: `${provider}:${config.openrouterBaseUrl}`;
 		const cached = this.cache.get(cacheKey);
 		if (cached && now - cached.at < (cached.data.source === 'live' ? LIVE_TTL_MS : FALLBACK_TTL_MS)) {
 			return cached.data;
@@ -137,16 +163,16 @@ export class ModelCatalogService {
 		const defaultModel =
 			provider === 'openrouter'
 				? config.defaultTextModel
-				: provider === 'local-text'
-					? config.localTextModel
-					: provider === 'local-image'
-						? config.localImageModel
-						: config.defaultImageModel;
+				: provider === 'openrouter-image'
+					? config.defaultImageModel
+					: provider === 'local-text'
+						? config.localTextModel
+						: config.localImageModel;
 		const fallbackModels =
 			provider === 'openrouter'
 				? FALLBACK_OPENROUTER
-				: provider === 'fal'
-					? FALLBACK_FAL
+				: provider === 'openrouter-image'
+					? FALLBACK_OPENROUTER_IMAGE
 					: []; /* local list comes from the running server only */
 		const fallback: ModelsResponse = {
 			provider,
@@ -185,9 +211,9 @@ export class ModelCatalogService {
 		const headers: Record<string, string> = { accept: 'application/json' };
 		let url: string;
 		if (provider === 'openrouter') {
-			url = `${config.openrouterBaseUrl.replace(/\/+$/, '')}/models`;
-		} else if (provider === 'fal') {
-			url = 'https://api.fal.ai/v1/models?limit=200';
+			url = `${openrouterApiBase(config)}/models`;
+		} else if (provider === 'openrouter-image') {
+			url = `${openrouterApiBase(config)}/images/models`;
 		} else if (provider === 'local-text') {
 			url = `${config.localTextBaseUrl.replace(/\/+$/, '')}/models`;
 			if (config.localTextApiKey) headers.authorization = `Bearer ${config.localTextApiKey}`;
@@ -204,8 +230,8 @@ export class ModelCatalogService {
 		const raw =
 			provider === 'openrouter'
 				? parseOpenRouter(parsed)
-				: provider === 'fal'
-					? parseFal(parsed)
+				: provider === 'openrouter-image'
+					? parseOpenRouterImage(parsed)
 					: parseLocal(parsed);
 		const models = withDefault(raw, defaultModel);
 		return {
@@ -225,6 +251,9 @@ function emptyCatalogWarning(provider: ModelProvider, config: AppConfig): string
 	if (provider === 'local-image') {
 		return `The local image server at ${config.localImageBaseUrl} returned no models. You can still type an image model id.`;
 	}
+	if (provider === 'openrouter-image') {
+		return 'OpenRouter returned no image models that accept references; showing the built-in list.';
+	}
 	return 'The provider returned no models; showing the built-in list.';
 }
 
@@ -234,6 +263,9 @@ function unreachableCatalogWarning(provider: ModelProvider, config: AppConfig): 
 	}
 	if (provider === 'local-image') {
 		return `Could not reach the local image server at ${config.localImageBaseUrl}. Is it running and does it expose /models and /images/edits?`;
+	}
+	if (provider === 'openrouter-image') {
+		return 'Could not reach the OpenRouter image catalog; showing the built-in list.';
 	}
 	return 'Could not reach the provider model catalog; showing the built-in list.';
 }

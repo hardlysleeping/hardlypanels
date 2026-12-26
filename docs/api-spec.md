@@ -10,7 +10,7 @@ Types come from `@hardlypanels/shared`.
 ```json
 { "ok": true, "version": "0.1.0", "providers": { "text": "mock", "image": "mock", "textModel": "mock", "imageModel": "mock", "demo": true } }
 ```
-`text` ∈ `openrouter|local|mock`, `image` ∈ `fal|local|mock`, `demo` is true when either provider is mock. Values reflect the effective configuration (Settings overrides env on every request).
+`text` ∈ `openrouter|local|mock`, `image` ∈ `openrouter|local|mock`, `demo` is true when either provider is mock. Values reflect the effective configuration (Settings overrides env on every request). One OpenRouter key drives both halves: when it exists (Settings or env) and a half's source is `openrouter`, that half is live.
 
 ## Settings
 
@@ -21,31 +21,30 @@ Keys and model ids are saved in SQLite (`settings` table) and applied on the nex
 {
   "providers": { "text": "mock", "image": "mock", "textModel": "mock", "imageModel": "mock", "demo": true },
   "openrouterApiKey": { "set": false, "masked": "", "source": "none" },
-  "falKey": { "set": false, "masked": "", "source": "none" },
   "textModel": "google/gemini-2.5-flash-lite",
-  "imageModel": "blackforestlabs/flux-3/klein/edit-image",
+  "imageModel": "google/gemini-3.1-flash-lite-image",
   "textSource": "openrouter",
   "localTextBaseUrl": "http://127.0.0.1:1234/v1",
   "localTextModel": "",
   "localTextApiKey": { "set": false, "masked": "", "source": "none" },
-  "imageSource": "fal",
+  "imageSource": "openrouter",
   "localImageBaseUrl": "http://127.0.0.1:8080/v1",
   "localImageModel": "",
   "localImageApiKey": { "set": false, "masked": "", "source": "none" },
-  "defaults": { "textModel": "google/gemini-2.5-flash-lite", "imageModel": "blackforestlabs/flux-3/klein/edit-image" },
+  "defaults": { "textModel": "google/gemini-2.5-flash-lite", "imageModel": "google/gemini-3.1-flash-lite-image" },
   "envLocked": { "text": false, "image": false }
 }
 ```
 - `source` ∈ `settings|env|none`.
-- `textSource` is the source the user selected for ideas (`openrouter|local|mock`); `providers.text` is the effective one, which stays `mock` until an OpenRouter key exists or the local server is selected. `imageSource` / `providers.image` work the same way for renders (`fal|local|mock`).
+- `textSource` is the source the user selected for ideas (`openrouter|local|mock`); `providers.text` is the effective one, which stays `mock` until an OpenRouter key exists or the local server is selected. `imageSource` / `providers.image` work the same way for renders (`openrouter|local|mock`): with `openrouter` selected it is live whenever the OpenRouter key exists (the same key as ideas), otherwise `mock`. Legacy stored `fal` values normalize to `openrouter`.
 - `envLocked` is true when `TEXT_PROVIDER=mock` / `IMAGE_PROVIDER=mock` pins that half to the placeholder; a saved key then cannot switch it to live.
 
 `PUT /api/settings` → 200 `SettingsResponse`.
-- Body `SettingsPatch`: any of `openrouterApiKey`, `falKey`, `textModel`, `imageModel`, `textProvider` (`openrouter|local|mock`), `localTextBaseUrl`, `localTextModel`, `localTextApiKey`, `imageProvider` (`fal|local|mock`), `localImageBaseUrl`, `localImageModel`, `localImageApiKey`, `clearOpenRouterApiKey`, `clearFalKey`, `clearLocalTextApiKey`, `clearLocalImageApiKey`. Empty body → 400 `Nothing to update`.
+- Body `SettingsPatch`: any of `openrouterApiKey`, `textModel`, `imageModel`, `textProvider` (`openrouter|local|mock`), `localTextBaseUrl`, `localTextModel`, `localTextApiKey`, `imageProvider` (`openrouter|local|mock`), `localImageBaseUrl`, `localImageModel`, `localImageApiKey`, `clearOpenRouterApiKey`, `clearLocalTextApiKey`, `clearLocalImageApiKey`. Empty body → 400 `Nothing to update`. Legacy `falKey`/`clearFalKey` fields from old clients are ignored (a fal-only body is a harmless 200 no-op), and `imageProvider: 'fal'` is normalized to `'openrouter'`.
 - Non-empty key values are trimmed and saved; `clear*` deletes the saved key; an empty model id resets to the built-in default. Keys from Settings take precedence over env unless env pins the provider to `mock`. `localTextBaseUrl` / `localImageBaseUrl` must start with `http://` or `https://`.
-- The Settings UI saves OpenRouter and fal key fields automatically when they change (paste/blur/Enter); local server fields and model choices save with Save. Changing either source (`textProvider` / `imageProvider`) saves immediately and flips on the next request.
+- The Settings UI saves the OpenRouter key field automatically when it changes (paste/blur/Enter); local server fields and model choices save with Save. Changing either source (`textProvider` / `imageProvider`) saves immediately and flips on the next request.
 
-`GET /api/models?provider=openrouter|fal|local-text|local-image` → 200 `ModelsResponse`; anything else → 400.
+`GET /api/models?provider=openrouter|openrouter-image|local-text|local-image` → 200 `ModelsResponse`; anything else → 400.
 ```json
 {
   "provider": "openrouter",
@@ -55,7 +54,7 @@ Keys and model ids are saved in SQLite (`settings` table) and applied on the nex
   "warning": "optional"
 }
 ```
-- Public provider catalogs (no key required), cached in memory (live 30 min, fallback 2 min). OpenRouter is filtered to image-input + text-output models; fal (`limit=200` image list) to `status: active` and `category: image-to-image`. The default model is always included even if the live list omits it.
+- Public provider catalogs (no key required), cached in memory (live 30 min, fallback 2 min). `openrouter` is filtered to image-input + text-output chat models. `openrouter-image` fetches `GET <OPENROUTER_BASE_URL>/api/v1/images/models` and keeps models that output images and accept reference images (`supported_parameters.input_references` with max ≥ 1); its default is `google/gemini-3.1-flash-lite-image`. The default model is always included even if the live list omits it.
 - `source` is `live` for the fetched list and `fallback` for the curated built-in list when the provider is unreachable or returns no usable models; `warning` explains the fallback. The Settings pickers filter this list by name or id and still allow typing a custom model id.
 - `local-text` reads `GET <localTextBaseUrl>/models` (OpenAI format) and drops embedding/whisper/tts entries; the list comes from the running server, so no built-in fallback models are listed and an offline server returns an empty list with a warning. `TEXT_PROVIDER=local` uses an OpenAI-compatible `/chat/completions` request with the panel as an `image_url` data URL; an empty `localTextModel` auto-picks the first loaded chat model.
 - `local-image` reads `GET <localImageBaseUrl>/models` the same way (custom ids are still accepted). `IMAGE_PROVIDER=local` posts the source panel (and a custom branch's reference image, when present) plus the prompt as multipart form data to `<localImageBaseUrl>/images/edits` (`image`, `prompt`, `n=1`, optional `model`), with an optional `Authorization: Bearer` key, and accepts `data[0].b64_json` or `data[0].url` in the response; an empty `localImageModel` leaves the model choice to the server.
@@ -107,7 +106,7 @@ The first live vision analysis auto-fills `stylePrompt` from the panel's observe
 `POST /api/panels/:id/render` → 202 `{ renders: Render[] }` (pending rows, processed in the background).
 - Body `{ ideaIds: string[] (1–3), prompt?: string }`. A custom `prompt` is allowed only with a single idea (≤ 6000 chars, non-empty).
 - Every idea id must exist and belong to the panel; otherwise 400.
-- Renderer: fal queue (`/queue.fal.run/<model>` → poll status → fetch response → download image → save under `<dataDir>/renders/<renderId>.<ext>`), local `/images/edits` (OpenAI-compatible) or mock SVG storyboard (1024×1024 for panels, 720×1280 tall vertical for `webtoon` format, labelled NEXT/PREVIOUS by direction, cost 0).
+- Renderer: **OpenRouter Image API** (`POST <OPENROUTER_BASE_URL>/api/v1/images` with the OpenRouter key, `model`, `prompt`, `input_references` = [source panel, optional custom reference], `aspect_ratio` `9:16` for `webtoon` / `1:1` for `panel`, `n: 1`, `response_format: 'b64_json'`; accepts `data[0].b64_json` or downloads `data[0].url`, records `usage.cost` as `costUsd`, and maps 401/402/403/429/5xx to friendly messages that never leak the key or data URLs), local `/images/edits` (OpenAI-compatible) or mock SVG storyboard (1024×1024 for panels, 720×1280 tall vertical for `webtoon` format, labelled NEXT/PREVIOUS by direction, cost 0). Images are saved under `<dataDir>/renders/<renderId>.<ext>`.
 - Prompt is `buildRenderPrompt(summary, idea, { direction, bible: { stylePrompt, cast }, format })` unless `promptUsed` is overridden: after-ideas ask for the panel immediately AFTER the attached reference panel, before-ideas ask for the panel immediately BEFORE / leading into it; the STORY BIBLE block keeps characters and art style consistent; `webtoon` asks for a tall portrait vertical webtoon panel designed to stack seamlessly with the reference panel, edge-to-edge colour, no gutters or outer border.
 
 ## Ideas

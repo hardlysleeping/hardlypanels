@@ -12,7 +12,7 @@ import {
 } from './prompts.js';
 import { parseJsonLoose } from '../utils/json.js';
 import { safeErrorMessage } from '../utils/errors.js';
-import type { AppConfig } from '../env.js';
+import { openrouterApiBase, type AppConfig } from '../env.js';
 
 export interface SuggestBranchesInput {
 	summary: SceneSummary;
@@ -95,7 +95,7 @@ export function createOpenRouterTextProvider(config: AppConfig): TextProvider {
 		},
 		async analyze({ imageDataUrl, note }) {
 			const raw = await chatJson({
-				baseUrl: config.openrouterBaseUrl,
+				baseUrl: openrouterApiBase(config),
 				apiKey: config.openrouterApiKey,
 				model: config.textModel,
 				messages: [
@@ -122,7 +122,7 @@ export function createOpenRouterTextProvider(config: AppConfig): TextProvider {
 					]
 				: text;
 			const raw = await chatJson({
-				baseUrl: config.openrouterBaseUrl,
+				baseUrl: openrouterApiBase(config),
 				apiKey: config.openrouterApiKey,
 				model: config.textModel,
 				messages: [

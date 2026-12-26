@@ -9,11 +9,12 @@ export interface FlatTreeRow {
 export function flattenTree(roots: TreePanel[]): FlatTreeRow[] {
 	const rows: FlatTreeRow[] = [];
 	const visit = (nodes: TreePanel[], depth: number): void => {
-		for (const node of nodes) {
+		for (const node of nodes ?? []) {
+			if (!node) continue;
 			rows.push({ node, depth });
-			visit(node.children, depth + 1);
+			visit(node.children ?? [], depth + 1);
 		}
 	};
-	visit(roots, 0);
+	visit(roots ?? [], 0);
 	return rows;
 }

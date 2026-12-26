@@ -5,7 +5,6 @@ import { badRequest } from '../utils/errors.js';
 import { nowIso } from '../utils/id.js';
 
 const K_OPENROUTER = 'openrouter_api_key';
-const K_FAL = 'fal_key';
 const K_TEXT_MODEL = 'text_model';
 const K_IMAGE_MODEL = 'image_model';
 const K_TEXT_PROVIDER = 'text_provider';
@@ -38,7 +37,7 @@ export function providerInfoFor(config: AppConfig): ProviderInfo {
 					? config.localTextModel || 'auto'
 					: 'mock',
 		imageModel:
-			config.imageProvider === 'fal'
+			config.imageProvider === 'openrouter'
 				? config.imageModel
 				: config.imageProvider === 'local'
 					? config.localImageModel || 'auto'
@@ -67,18 +66,18 @@ export class SettingsService {
 	}
 
 	private selectedImageSource(stored: Record<string, string>): AppConfig['imageProvider'] {
-		const chosen = stored[K_IMAGE_PROVIDER];
+		const rawChosen = stored[K_IMAGE_PROVIDER];
+		const chosen = rawChosen === 'fal' ? 'openrouter' : rawChosen;
 		if (this.base.imageProviderOverride === 'mock') return 'mock';
-		if (chosen === 'fal' || chosen === 'local' || chosen === 'mock') return chosen;
+		if (chosen === 'openrouter' || chosen === 'local' || chosen === 'mock') return chosen;
 		if (this.base.imageProvider === 'local') return 'local';
-		const key = (stored[K_FAL] ?? '') || this.base.falKey;
-		return key ? 'fal' : 'mock';
+		const key = (stored[K_OPENROUTER] ?? '') || this.base.openrouterApiKey;
+		return key ? 'openrouter' : 'mock';
 	}
 
 	effectiveConfig(): AppConfig {
 		const stored = this.repo.getSettings();
 		const openrouterApiKey = (stored[K_OPENROUTER] ?? '') || this.base.openrouterApiKey;
-		const falKey = (stored[K_FAL] ?? '') || this.base.falKey;
 		const textModel = (stored[K_TEXT_MODEL] ?? '') || this.base.textModel;
 		const imageModel = (stored[K_IMAGE_MODEL] ?? '') || this.base.imageModel;
 		const localTextApiKey = (stored[K_LOCAL_TEXT_KEY] ?? '') || this.base.localTextApiKey;
@@ -88,7 +87,8 @@ export class SettingsService {
 		const localImageBaseUrl = ((stored[K_LOCAL_IMAGE_URL] ?? '') || this.base.localImageBaseUrl).replace(/\/+$/, '');
 		const localImageModel = (stored[K_LOCAL_IMAGE_MODEL] ?? '') || this.base.localImageModel;
 		const storedTextProvider = stored[K_TEXT_PROVIDER] ?? '';
-		const storedImageProvider = stored[K_IMAGE_PROVIDER] ?? '';
+		const rawStoredImageProvider = stored[K_IMAGE_PROVIDER] ?? '';
+		const storedImageProvider = rawStoredImageProvider === 'fal' ? 'openrouter' : rawStoredImageProvider;
 
 		let textProvider: AppConfig['textProvider'];
 		if (this.base.textProviderOverride === 'mock' || storedTextProvider === 'mock') {
@@ -107,18 +107,18 @@ export class SettingsService {
 			imageProvider = 'mock';
 		} else if (storedImageProvider === 'local') {
 			imageProvider = 'local';
-		} else if (storedImageProvider === 'fal') {
-			imageProvider = falKey ? 'fal' : 'mock';
+		} else if (storedImageProvider === 'openrouter') {
+			imageProvider = openrouterApiKey ? 'openrouter' : 'mock';
 		} else if (this.base.imageProvider === 'local') {
 			imageProvider = 'local';
 		} else {
-			imageProvider = falKey ? 'fal' : 'mock';
+			// One OpenRouter key drives both halves: renders go live as soon as the key exists.
+			imageProvider = openrouterApiKey ? 'openrouter' : 'mock';
 		}
 
 		return {
 			...this.base,
 			openrouterApiKey,
-			falKey,
 			textModel,
 			imageModel,
 			localTextBaseUrl,
@@ -148,7 +148,6 @@ export class SettingsService {
 		return {
 			providers: providerInfoFor(config),
 			openrouterApiKey: secretStatus(stored[K_OPENROUTER] ?? '', this.base.openrouterApiKey),
-			falKey: secretStatus(stored[K_FAL] ?? '', this.base.falKey),
 			textModel: config.textModel,
 			imageModel: config.imageModel,
 			textSource: this.selectedTextSource(stored),
@@ -187,7 +186,6 @@ export class SettingsService {
 		};
 
 		saveSecret(K_OPENROUTER, patch.openrouterApiKey, patch.clearOpenRouterApiKey, 'OpenRouter API key');
-		saveSecret(K_FAL, patch.falKey, patch.clearFalKey, 'fal API key');
 		saveSecret(K_LOCAL_IMAGE_KEY, patch.localImageApiKey, patch.clearLocalImageApiKey, 'Local image API key');
 
 		const saveModel = (key: string, value: string | undefined, label: string): void => {
@@ -228,10 +226,11 @@ export class SettingsService {
 		}
 
 		if (patch.imageProvider !== undefined) {
-			if (patch.imageProvider !== 'fal' && patch.imageProvider !== 'local' && patch.imageProvider !== 'mock') {
-				throw badRequest("imageProvider must be 'fal', 'local' or 'mock'");
+			const requested = (patch.imageProvider as string) === 'fal' ? 'openrouter' : patch.imageProvider;
+			if (requested !== 'openrouter' && requested !== 'local' && requested !== 'mock') {
+				throw badRequest("imageProvider must be 'openrouter', 'local' or 'mock'");
 			}
-			this.repo.setSetting(K_IMAGE_PROVIDER, patch.imageProvider, now);
+			this.repo.setSetting(K_IMAGE_PROVIDER, requested, now);
 		}
 
 		if (patch.localImageBaseUrl !== undefined) {

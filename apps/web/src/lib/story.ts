@@ -42,6 +42,13 @@ export function directionLabel(direction: GenerationDirection | null | undefined
 	return direction === 'before' ? 'Before' : 'After';
 }
 
+/** Human description of how deep a panel sits in the branch tree. */
+export function stepDepthLabel(depth: number): string {
+	if (depth <= 0) return 'Starting panel';
+	if (depth === 1) return 'Branch 1';
+	return `Branch depth ${depth}`;
+}
+
 /**
  * Turn the project tree into a chronological list of decision steps:
  * which panel was uploaded or which branch idea was chosen to reach each panel.
@@ -49,9 +56,9 @@ export function directionLabel(direction: GenerationDirection | null | undefined
 export function buildStorySteps(roots: TreePanel[], pathIds: string[]): StoryStep[] {
 	const renders = new Map<string, Render>();
 	for (const { node } of flattenTree(roots)) {
-		for (const render of node.renders) renders.set(render.id, render);
+		for (const render of node.renders ?? []) renders.set(render.id, render);
 	}
-	const onPath = new Set(pathIds);
+	const onPath = new Set(pathIds ?? []);
 
 	return flattenTree(roots).map(({ node, depth }, order) => {
 		if (node.sourceType === 'upload') {

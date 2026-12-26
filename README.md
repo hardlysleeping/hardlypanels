@@ -26,17 +26,17 @@ npm test             # shared build → API tests (node:test + tsx) → svelte-c
 
 ## Live AI mode
 
-The easiest path is the in-app **Settings** page (`/settings`, also linked from the header of every screen). Each half is chosen independently between an API, a local OpenAI-compatible server, or built-in placeholders: ideas can use **OpenRouter API**, a **local chat server** (LM Studio at `http://127.0.0.1:1234/v1` by default; a vision-capable chat model must be loaded), or placeholders; renders can use **fal**, a **local image server** (`http://127.0.0.1:8080/v1` by default, calling `/images/edits` — LocalAI or any OpenAI-compatible image-edit server), or placeholders. Key fields save themselves when you leave them, and the source switches take effect on the next request without a restart. Models come from searchable pickers fed by each provider's live catalog (`GET /api/models` for `openrouter`, `fal`, `local-text`, `local-image`, with a fallback list when offline; custom ids still accepted). Keys are stored server-side in SQLite (masked in every API response, never sent back in full). Header chips say **Demo mode** only when both halves are placeholders, **Partly live** when one half is real, and **Live AI** when both are. Values saved in Settings override `.env` unless a provider is pinned to `mock` by environment (`envLocked` shows that in the UI).
+The easiest path is the in-app **Settings** page (`/settings`, also linked from the header of every screen). **One OpenRouter API key powers everything**: the vision model for panel analysis and branch ideas *and* the image model for renders (OpenRouter's unified Image API). Each half can still be chosen independently between an API, a local OpenAI-compatible server, or built-in placeholders: ideas can use **OpenRouter API**, a **local chat server** (LM Studio at `http://127.0.0.1:1234/v1` by default; a vision-capable chat model must be loaded), or placeholders; renders can use **OpenRouter API**, a **local image server** (`http://127.0.0.1:8080/v1` by default, calling `/images/edits` — LocalAI or any OpenAI-compatible image-edit server), or placeholders. Key fields save themselves when you leave them, and the source switches take effect on the next request without a restart. Choosing OpenRouter for a half without a key falls back to placeholders until the key is set; clearing the key returns both halves to placeholder mode. Models come from searchable pickers fed by each provider's live catalog (`GET /api/models` for `openrouter`, `openrouter-image`, `local-text`, `local-image`, with a fallback list when offline; custom ids still accepted). Keys are stored server-side in SQLite (masked in every API response, never sent back in full). Header chips say **Demo mode** only when both halves are placeholders, **Partly live** when one half is real, and **Live AI** when both are. Values saved in Settings override `.env` unless a provider is pinned to `mock` by environment (`envLocked` shows that in the UI).
 
 Environment variables (`.env` at the repo root or `apps/api/.env`) still work and are used as fallbacks/seed values:
 
 | Variable | Purpose |
 | --- | --- |
-| `OPENROUTER_API_KEY` | Enables OpenRouter for panel analysis and branch ideas |
-| `TEXT_MODEL` | Model id, default `google/gemini-2.5-flash-lite` |
-| `FAL_KEY` | Enables fal.ai for panel renders |
-| `IMAGE_MODEL` | Model id, default `blackforestlabs/flux-3/klein/edit-image` |
-| `TEXT_PROVIDER` / `IMAGE_PROVIDER` | `mock`, `local` or `openrouter` / `fal` to override auto-detection |
+| `OPENROUTER_API_KEY` | Enables OpenRouter for panel analysis, branch ideas **and** panel renders (one key, both halves) |
+| `OPENROUTER_BASE_URL` | OpenRouter API root, default `https://openrouter.ai` |
+| `TEXT_MODEL` | Vision/chat model id, default `google/gemini-2.5-flash-lite` |
+| `IMAGE_MODEL` | Image generation/edit model id, default `google/gemini-3.1-flash-lite-image` |
+| `TEXT_PROVIDER` / `IMAGE_PROVIDER` | `mock`, `local` or `openrouter` to override auto-detection |
 | `LOCAL_TEXT_BASE_URL` | OpenAI-compatible chat server for local ideas, default `http://127.0.0.1:1234/v1` (LM Studio) |
 | `LOCAL_TEXT_MODEL` | Local chat model id; empty = auto-pick the first loaded chat model |
 | `LOCAL_TEXT_API_KEY` | Optional bearer key for a local server that requires one |
@@ -46,7 +46,7 @@ Environment variables (`.env` at the repo root or `apps/api/.env`) still work an
 | `HARDLYPANELS_DATA_DIR` | Where SQLite + uploads/renders live (default `<repo>/data`) |
 | `PORT` / `HOST` | API bind, default `127.0.0.1:8787` |
 
-Each provider is selected independently: a key switches that half over, or force `mock` to stay in demo. The UI shows a **Demo mode** / **Live AI** chip from `GET /api/health`.
+With one OpenRouter key set, both halves switch to live; each half can be pinned to `mock` to stay in demo. The UI shows a **Demo mode** / **Live AI** chip from `GET /api/health`.
 
 ## Layout
 
@@ -64,7 +64,7 @@ The production API serves the built web app (`apps/web/build`) from the same ori
 1. `POST /api/projects` creates a story. `PATCH /api/projects/:id` edits its title, **format** (`panel` or vertical-strip `webtoon`) and **Story continuity** bible (locked art style `stylePrompt` + `cast` descriptions). On the first live vision read the bible auto-fills from the panel's own style and characters if still empty; your edits always win afterwards.
 2. `POST /api/projects/:id/panels/upload` stores the panel (PNG/JPEG/WebP/GIF ≤ 12 MB), analyzes it with the vision model (failure is tolerated and retried on demand), and makes it the current panel. Summary provenance is tracked (`mock`, `derived`, `live:<revision>`): a placeholder summary is never trusted once a live model is configured — raster panels are re-read from the actual image, while generated SVG demo panels derive their summary from the parent and the chosen idea.
 3. `POST /api/panels/:id/ideas` (optional `instruction`, `direction: 'after' | 'before'`) sends the actual panel image to the vision model, which first reads what is really visible and then scripts exactly three concrete ideas for the panel immediately **after** or immediately **before** the current one: natural, drama, twist. Unrendered core ideas for that direction are replaced on regenerate; ideas that already have renders stay, and user-authored **custom** branches are never deleted by regeneration. A live model reply that is missing a core branch fails loudly instead of being filled with placeholder text.
-4. A custom 4th branch is added with `POST /api/panels/:id/ideas/custom` (`direction` optional): a prompt, a reference image, or both. Custom ideas are persisted as `branchType: 'custom'` with an optional `referenceImageUrl` that is passed as a second `image_urls` entry to the image model.
+4. A custom 4th branch is added with `POST /api/panels/:id/ideas/custom` (`direction` optional): a prompt, a reference image, or both. Custom ideas are persisted as `branchType: 'custom'` with an optional `referenceImageUrl` that is passed as a second `input_references` entry to the image model.
 5. Ideas can be edited inline (`PATCH /api/ideas/:id`), then selected for render.
 6. `POST /api/panels/:id/render` with `ideaIds` creates pending renders and processes them in the background. The prompt is built from the scene summary + the idea + direction + the project's continuity bible and format (+ the custom reference when present); clients poll `GET /api/panels/:id` until renders are `done` or `failed`. Vertical-strip renders ask for a tall portrait webtoon panel designed to stack seamlessly with the reference.
 7. `POST /api/renders/:id/select` makes a finished render canon:
@@ -78,7 +78,7 @@ The production API serves the built web app (`apps/web/build`) from the same ori
 
 - **Storage is local disk.** Uploads and renders live in `<dataDir>/{uploads,renders}` and are served at `/files/*` with a locked-down CSP. There is no cloud object storage adapter yet (the `LocalStorage` class is the boundary to swap).
 - **SQLite is a single local file** via Node's built-in `node:sqlite`. Single-process; no multi-user auth or sync.
-- **fal receives the source panel (and a custom branch's reference image, if any) as base64 data URLs** in `image_urls`, and the generated image is downloaded and saved locally. Demo renders are SVG placeholders (1024×1024 panel storyboard cards, 720×1280 for vertical strips, including a reference inset for custom branches), not raster art.
+- **OpenRouter receives the source panel (and a custom branch's reference image, if any) as base64 `input_references`**, posts to its Image API (`/api/v1/images`) with the configured image model and aspect ratio, and the generated image is saved locally. Demo renders are SVG placeholders (1024×1024 panel storyboard cards, 720×1280 for vertical strips, including a reference inset for custom branches), not raster art.
 - **Generated demo panels have no raster content for a vision model**, so their scene summary is derived from the parent panel and the chosen idea instead of being re-analyzed.
 - **The story bible is text conditioning**, not trained character LoRAs or masks: consistency comes from repeating the locked style/cast description in every vision and render prompt.
 - **Stitching is done in the browser** from the saved panel images; very tall strips are scaled down to stay within canvas limits.

@@ -27,7 +27,6 @@ export function registerSettingsRoutes(app: Hono, ctx: AppContext): void {
 
 		const stringFields = [
 			'openrouterApiKey',
-			'falKey',
 			'textModel',
 			'imageModel',
 			'textProvider',
@@ -45,13 +44,15 @@ export function registerSettingsRoutes(app: Hono, ctx: AppContext): void {
 				(patch as Record<string, unknown>)[key] = body[key];
 			}
 		}
-		for (const key of ['clearOpenRouterApiKey', 'clearFalKey', 'clearLocalTextApiKey', 'clearLocalImageApiKey'] as const) {
+		for (const key of ['clearOpenRouterApiKey', 'clearLocalTextApiKey', 'clearLocalImageApiKey'] as const) {
 			if (body[key] !== undefined) {
 				if (typeof body[key] !== 'boolean') throw badRequest(`${key} must be true or false`);
 				patch[key] = body[key] as boolean;
 			}
 		}
-		if (Object.keys(patch).length === 0) throw badRequest('Nothing to update');
+		const legacyOnly =
+			body.falKey !== undefined || body.clearFalKey !== undefined;
+		if (Object.keys(patch).length === 0 && !legacyOnly) throw badRequest('Nothing to update');
 
 		const updated: SettingsResponse = ctx.settings.update(patch);
 		return c.json(updated);
@@ -59,8 +60,13 @@ export function registerSettingsRoutes(app: Hono, ctx: AppContext): void {
 
 	app.get('/api/models', async (c) => {
 		const provider = c.req.query('provider');
-		if (provider !== 'openrouter' && provider !== 'fal' && provider !== 'local-text' && provider !== 'local-image') {
-			throw badRequest("provider must be 'openrouter', 'fal', 'local-text' or 'local-image'");
+		if (
+			provider !== 'openrouter' &&
+			provider !== 'openrouter-image' &&
+			provider !== 'local-text' &&
+			provider !== 'local-image'
+		) {
+			throw badRequest("provider must be 'openrouter', 'openrouter-image', 'local-text' or 'local-image'");
 		}
 		const body: ModelsResponse = await ctx.models.get(provider as ModelProvider);
 		return c.json(body);
