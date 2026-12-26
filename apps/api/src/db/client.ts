@@ -98,6 +98,8 @@ export function openDb(dataDir: string): Db {
 	ensureColumn(db, 'projects', 'cast_json', "cast_json TEXT NOT NULL DEFAULT '[]'");
 	ensureColumn(db, 'panels', 'summary_source', 'summary_source TEXT NULL');
 	ensureColumn(db, 'branch_ideas', 'direction', "direction TEXT NOT NULL DEFAULT 'after'");
+	ensureColumn(db, 'panels', 'layout_json', 'layout_json TEXT NULL');
+	ensureColumn(db, 'branch_ideas', 'edited', 'edited INTEGER NOT NULL DEFAULT 0');
 	backfillEdges(db);
 	return db;
 }

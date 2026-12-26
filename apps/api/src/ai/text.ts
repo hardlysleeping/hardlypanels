@@ -111,7 +111,7 @@ export function createOpenRouterTextProvider(config: AppConfig): TextProvider {
 					}
 				],
 				temperature: 0.2,
-				maxTokens: 700
+				maxTokens: 1200
 			});
 			return normalizeSceneSummary(raw);
 		},
@@ -196,7 +196,7 @@ export function createLocalTextProvider(config: AppConfig): TextProvider {
 					}
 				],
 				0.2,
-				700
+				1200
 			);
 			return normalizeSceneSummary(raw);
 		},

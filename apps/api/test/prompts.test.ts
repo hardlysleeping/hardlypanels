@@ -87,3 +87,15 @@ test('describeScene lists every summary field', () => {
 		assert.ok(text.includes(value), `expected describeScene to include ${value}`);
 	}
 });
+
+test('placement rejects malformed lines and keeps pre-lettered panels silent', () => {
+	const line = { kind: 'speech', text: 'Wait!', speaker: 'Mara', x: 25, y: 20, tx: 65, ty: 45 };
+	const placement = { letters: [line, {...line, x: -8}, null], avoid: [{x:20,y:20,w:10,h:10}], style:'manga' };
+	const read = normalizeSceneSummary({ placement });
+	assert.equal(read.placement?.letters.length, 1);
+	assert.equal(read.placement?.style, 'manga');
+	assert.equal(read.placement?.avoid.length, 1);
+	const existing = normalizeSceneSummary({ placement: {...placement,existing:true} });
+	assert.deepEqual(existing.placement?.letters, []);
+	assert.equal(existing.placement?.style, 'webtoon');
+});

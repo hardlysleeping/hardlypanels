@@ -75,6 +75,7 @@ export function mapPanel(row: Row): Panel {
 		parentRenderId: strOrNull(row.parent_render_id),
 		imageUrl: str(row.image_url),
 		sourceType: row.source_type === 'generated' ? 'generated' : 'upload',
+		layout: row.layout_json ? JSON.parse(str(row.layout_json)) : null,
 		sceneSummary: parseSummary(row.scene_summary),
 		userNote: strOrNull(row.user_note),
 		selectedBranchLabel: strOrNull(row.selected_branch_label),
@@ -269,6 +270,11 @@ export class Repo {
 		return rows.map(mapPanel);
 	}
 
+	saveLayout(panel: Panel, layout: Panel['layout']): void {
+		this.db.prepare('UPDATE panels SET layout_json = ? WHERE id = ?').run(JSON.stringify(layout), panel.id);
+		this.touchProject(panel.projectId, nowIso());
+	}
+
 	setPanelSummary(panelId: string, summary: SceneSummary, source?: string | null): void {
 		if (source === undefined) {
 			this.db.prepare('UPDATE panels SET scene_summary = ? WHERE id = ?').run(JSON.stringify(summary), panelId);
@@ -407,7 +413,7 @@ export class Repo {
 	deleteUnrenderedIdeas(panelId: string, direction: GenerationDirection = 'after'): void {
 		this.db
 			.prepare(
-				`DELETE FROM branch_ideas WHERE panel_id = ? AND direction = ? AND branch_type != 'custom' AND id NOT IN (
+				`DELETE FROM branch_ideas WHERE panel_id = ? AND direction = ? AND edited = 0 AND branch_type != 'custom' AND id NOT IN (
 					SELECT branch_idea_id FROM renders WHERE panel_id = ?
 				)`
 			)
@@ -424,7 +430,7 @@ export class Repo {
 			shotSuggestion: patch.shotSuggestion ?? current.shotSuggestion
 		};
 		this.db
-			.prepare('UPDATE branch_ideas SET title = ?, description = ?, tone = ?, shot_suggestion = ? WHERE id = ?')
+			.prepare('UPDATE branch_ideas SET edited = 1, title = ?, description = ?, tone = ?, shot_suggestion = ? WHERE id = ?')
 			.run(next.title, next.description, next.tone, next.shotSuggestion, id);
 		return { ...current, ...next };
 	}

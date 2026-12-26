@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PanelArt from "#lib/components/PanelArt.svelte";
 	import { tick } from 'svelte';
 	import { page } from '$app/state';
 	import {
@@ -26,8 +27,7 @@
 	} from '#lib';
 	import { stitchPanelsToPng } from '#lib/stitch.js';
 	import BrandMark from '#lib/components/BrandMark.svelte';
-	import BranchCanvas from '#lib/components/BranchCanvas.svelte';
-	import BranchTree from '#lib/components/BranchTree.svelte';
+	import LetterEditor from '#lib/components/LetterEditor.svelte';
 	import CustomBranchCard from '#lib/components/CustomBranchCard.svelte';
 	import DecisionTimeline from '#lib/components/DecisionTimeline.svelte';
 	import IdeaCard from '#lib/components/IdeaCard.svelte';
@@ -261,6 +261,7 @@
 		const id = projectId;
 		if (!id || id === startedFor) return;
 		startedFor = id;
+		ideaDirection = page.url.searchParams.get('direction') === 'before' ? 'before' : 'after';
 		void init();
 	});
 
@@ -385,7 +386,7 @@
 		stripBusy = true;
 		try {
 			const blob = await stitchPanelsToPng(
-				steps.map((step) => step.panel.imageUrl),
+				steps.map((step) => step.panel),
 				{ width: 1200 }
 			);
 			const objectUrl = URL.createObjectURL(blob);
@@ -673,6 +674,7 @@
 						<span class="chip chip-ok">Live AI</span>
 					{/if}
 					{#if currentPanel}
+						<a href={`/p/${projectId}/canvas`} class="btn btn-sm min-h-11">Canvas</a>
 						<a href={`/p/${projectId}/read`} class="btn btn-sm min-h-11" title="Read the chosen path as a scroll-through comic">Reader</a>
 					{/if}
 					<a href="/settings" class="btn btn-quiet btn-sm min-h-11" title="AI keys and model settings" aria-label="Settings">
@@ -911,7 +913,7 @@
 							onclick={openCurrentPanelPreview}
 							aria-label="Open the current panel full size"
 						>
-							<img src={currentPanel.imageUrl} alt="Current comic panel" class="block max-h-[62vh] w-full bg-ink-2 object-contain" />
+							<PanelArt panel={currentPanel} alt="Current comic panel" limit="62vh" />
 							<span class="pointer-events-none absolute bottom-3 right-3 grid h-9 w-9 place-items-center rounded-full border border-cream/15 bg-ink/80 text-sm text-cream transition group-hover:border-ember/60 group-hover:text-ember" aria-hidden="true">⤢</span>
 						</button>
 					</div>
@@ -921,6 +923,9 @@
 							<span class="min-w-0 truncate text-sm font-medium text-muted">{currentPanel.selectedBranchLabel}</span>
 						{/if}
 						<div class="ml-auto flex flex-wrap items-center gap-2">
+							{#key currentPanel.id}
+								<LetterEditor panel={currentPanel} saved={()=>refreshAll(true)} live={textLive} />
+							{/key}
 							{#if isWebtoon}
 								<button
 									type="button"
@@ -1001,6 +1006,11 @@
 								bind:value={direction}
 								disabled={busy === 'ideas'}
 							/>
+							<div class="mt-2 flex flex-wrap gap-2">
+								{#each ['Slow down', 'Build tension', 'Advance the plot', 'Silent beat'] as pace (pace)}
+									<button class="btn btn-sm" disabled={busy!==''} onclick={()=>direction=[direction.trim(),pace].filter(Boolean).join('. ').slice(0,300)}>{pace}</button>
+								{/each}
+							</div>
 							<p class="mt-1.5 text-xs text-faint">Applies the next time you generate ideas.</p>
 						</div>
 					{/if}
@@ -1135,40 +1145,6 @@
 						</div>
 					</section>
 				{/if}
-			{/if}
-
-			<!-- Story canvas -->
-			{#if tree && tree.roots.length > 0}
-				<section class="mt-10 scroll-mt-28" id="story-canvas">
-					<hr class="rule mb-6" />
-					<h2 class="section-title">Story canvas</h2>
-					<p class="mt-1.5 text-sm text-muted">
-						Every chosen panel stays in the story map — including panels inserted before or after. Tap an earlier one to go back and take a different turn.
-					</p>
-					<div class="mt-3">
-						<BranchCanvas
-							roots={tree.roots}
-							links={tree.links ?? []}
-							currentPanelId={project.currentPanelId}
-							disabled={busy !== ''}
-							onFocus={focusPanel}
-						/>
-					</div>
-					<details class="card mt-4 overflow-hidden px-4 sm:px-5">
-						<summary class="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 py-3 text-sm font-semibold text-cream [&::-webkit-details-marker]:hidden">
-							<span class="flex items-center gap-2"><span class="text-muted" aria-hidden="true">↳</span> List view</span>
-							<span class="text-xs font-normal text-faint">Accessible tree of every panel</span>
-						</summary>
-						<div class="border-t border-line-soft py-3">
-							<BranchTree
-								roots={tree.roots}
-								currentPanelId={project.currentPanelId}
-								disabled={busy !== ''}
-								onFocus={focusPanel}
-							/>
-						</div>
-					</details>
-				</section>
 			{/if}
 
 			<!-- Decision timeline -->

@@ -106,13 +106,13 @@
 	</div>
 
 	{#if editing}
-		<form class="flex flex-col gap-2 px-4 pb-4 pt-3" onsubmit={save} onkeydown={onFormKeydown}>
+		<form class="flex flex-col gap-2 px-4 pb-4 pt-3" onsubmit={save}>
 			<label class="text-xs font-semibold text-muted" for={`idea-title-${idea.id}`}>Title</label>
 			<input
 				bind:this={titleInputEl}
 				id={`idea-title-${idea.id}`}
 				class="field !py-2.5 text-[0.95rem]"
-				bind:value={draftTitle}
+				bind:value={draftTitle} onkeydown={onFormKeydown}
 				maxlength="80"
 				disabled={saving}
 			/>
@@ -122,7 +122,7 @@
 			<textarea
 				id={`idea-desc-${idea.id}`}
 				class="field !py-2.5 text-[0.95rem]"
-				bind:value={draftDescription}
+				bind:value={draftDescription} onkeydown={onFormKeydown}
 				maxlength="600"
 				disabled={saving}
 				rows="4"
@@ -131,8 +131,8 @@
 				<p class="text-xs text-danger" role="alert">{saveError}</p>
 			{/if}
 			<div class="flex justify-end gap-2 pt-1">
-				<button type="button" class="btn btn-quiet btn-sm" onclick={cancel} disabled={saving}>Cancel</button>
-				<button type="submit" class="btn btn-primary btn-sm" disabled={saving || !draftDescription.trim()}>
+				<button type="button" class="btn btn-quiet btn-sm" onclick={cancel} onkeydown={onFormKeydown} disabled={saving}>Cancel</button>
+				<button type="submit" onkeydown={onFormKeydown} class="btn btn-primary btn-sm" disabled={saving || !draftDescription.trim()}>
 					{#if saving}<Spinner size={12} /> Saving…{:else}Save idea{/if}
 				</button>
 			</div>

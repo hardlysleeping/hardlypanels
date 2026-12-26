@@ -33,7 +33,7 @@
 				aria-selected={row.active ? 'true' : 'false'}
 				aria-current={row.active ? 'true' : undefined}
 				aria-level={row.depth + 1}
-				disabled={disabled || row.active}
+				{disabled}
 				onclick={() => onFocus(row.node.id)}
 				class="branch-tree-row flex items-center gap-3 rounded-xl border px-2.5 py-2 text-left transition {row.active
 					? 'border-ember/70 bg-surface-2'
@@ -50,7 +50,7 @@
 					<span class="flex items-center gap-1.5">
 						{#if row.depth > 0}<span class="shrink-0 text-xs text-faint" aria-hidden="true">↳</span>{/if}
 						<span class="truncate text-sm font-semibold text-cream">{panelLabel(row.node, row.index)}</span>
-						{#if row.active}<span class="chip chip-ember ml-auto shrink-0">Viewing</span>{/if}
+						{#if row.active}<span class="chip chip-ember ml-auto shrink-0">Current</span>{/if}
 					</span>
 					<span class="mt-0.5 block truncate text-xs text-faint">
 						{row.node.sourceType === 'upload' ? 'Uploaded panel' : 'Generated branch'}{#if row.node.children.length > 0}

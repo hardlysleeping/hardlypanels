@@ -80,7 +80,38 @@ export class PanelAnalysisService {
 			if (this.repo.getSummarySource(panel.id) === liveSource) return panel.sceneSummary;
 		}
 
-		const result = await this.analyzeImage(panel.imageUrl, panel.userNote ?? undefined);
+		return this.refresh(panel);
+	}
+
+	// Parallel branch renders may all need the same first read.
+	private readonly reads = new Map<string, Promise<SceneSummary>>();
+
+	async refresh(panel: Panel): Promise<SceneSummary> {
+		const key = panel.id + ':' + this.text.revision();
+		const pending = this.reads.get(key);
+		if (pending) return pending;
+		const read = this.readPanel(panel);
+		this.reads.set(key, read);
+		try { return await read; }
+		finally { this.reads.delete(key); }
+	}
+
+	private async readPanel(panel: Panel): Promise<SceneSummary> {
+		const idea = panel.parentRenderId ? this.repo.getRender(panel.parentRenderId)?.idea : null;
+		const note = idea ? `Chosen beat: ${idea.title} — ${idea.description}. Tone: ${idea.tone}` : panel.userNote;
+		const project = this.repo.getProject(panel.projectId);
+		const parent = panel.parentPanelId ? this.repo.getPanel(panel.parentPanelId) : null;
+		const prior = parent?.layout ?? parent?.sceneSummary?.placement;
+		const context = [
+			note,
+			prior?.letters.length ? 'Prior panel dialogue: ' + prior.letters.map(l=>l.speaker + ' ' + l.text).join(' / ').slice(0,400) : ''
+		].filter(Boolean).join('\n');
+		const result = await this.analyzeImage(panel.imageUrl, context || undefined);
+		const placement = result.summary.placement;
+		if (placement && !placement.existing) {
+			if (project?.format === 'webtoon') placement.style = 'webtoon';
+			else if (parent?.layout) placement.style = parent.layout.style;
+		}
 		this.repo.setPanelSummary(panel.id, result.summary, result.source);
 		this.autoFillBible(panel.projectId, result.summary, result.source);
 		return result.summary;
@@ -115,6 +146,7 @@ export class PanelAnalysisService {
 		};
 		return {
 			...base,
+			placement: undefined,
 			characters: [...base.characters],
 			visible_actions: idea?.description ?? panel.selectedBranchLabel ?? base.visible_actions,
 			emotional_state: idea?.tone || base.emotional_state,

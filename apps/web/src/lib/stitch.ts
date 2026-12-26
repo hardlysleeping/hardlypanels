@@ -1,3 +1,6 @@
+import type { Panel } from '@hardlypanels/shared';
+import { compose, layoutFor } from './composition.js';
+
 /**
  * Stitch a vertical stack of panel images into one seamless PNG strip.
  *
@@ -68,7 +71,8 @@ function canvasToPng(canvas: HTMLCanvasElement): Promise<Blob> {
 	});
 }
 
-export async function stitchPanelsToPng(urls: string[], opts?: StitchOptions): Promise<Blob> {
+export async function stitchPanelsToPng(panels: Panel[], opts?: StitchOptions): Promise<Blob> {
+	const urls = panels.map(panel=>panel.imageUrl);
 	if (typeof document === 'undefined') {
 		throw new Error('Stitching panels requires a browser.');
 	}
@@ -145,6 +149,10 @@ export async function stitchPanelsToPng(urls: string[], opts?: StitchOptions): P
 	for (let i = 0; i < images.length; i++) {
 		try {
 			ctx.drawImage(images[i], 0, y, targetWidth, heights[i]);
+			const panel = panels[i];
+			const ratio = images[i].naturalHeight / images[i].naturalWidth;
+			const overlay = compose(layoutFor(panel),ratio,panel.sceneSummary?.placement?.avoid,!panel.layout);
+			if (overlay.url) ctx.drawImage(await loadImage(overlay.url,i,total),0,y,targetWidth,heights[i]);
 		} catch {
 			throw new Error(`Panel ${i + 1} of ${total} could not be drawn onto the strip.`);
 		}

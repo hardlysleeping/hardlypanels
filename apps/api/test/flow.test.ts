@@ -176,18 +176,19 @@ test('the full branching loop: upload → ideas → edit → render → select �
 	assert.equal(edited.title, 'The case pops open');
 	assert.equal(edited.description, 'The latch snaps in her hand.');
 
-	// regenerate replaces unrendered ideas
+	// regenerate replaces only untouched, unrendered ideas
 	res = await app.request(`/api/panels/${rootPanel.id}/ideas`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
 		body: '{}'
 	});
 	const regenerated = await json<IdeasResponse>(res);
-	assert.equal(regenerated.ideas.length, 3);
-	assert.ok(!regenerated.ideas.some((i) => i.id === dramaIdea.id), 'unrendered ideas should be replaced');
+	assert.equal(regenerated.ideas.length, 4);
+	assert.ok(regenerated.ideas.some(i => i.id === dramaIdea.id && i.title === edited.title));
+	assert.ok(!regenerated.ideas.some(i => i.id === naturalIdea.id));
 
 	// render two of the fresh ideas
-	const [pickA, pickB] = regenerated.ideas;
+	const [pickA, pickB] = regenerated.ideas.slice(1);
 	res = await app.request(`/api/panels/${rootPanel.id}/render`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
@@ -1808,6 +1809,7 @@ test('summary provenance: mock summaries are re-analyzed by a live provider; SVG
 				analysisCalls++;
 				const content = JSON.stringify({
 					characters: ['Inspector Mara, 30s, silver bob, trench coat'],
+					placement: {style:'classic',existing:false,avoid:[],letters:[{kind:'speech',speaker:'Mara',text:'Wait!',x:20,y:20,tx:40,ty:45}]},
 					setting: 'live rainy rooftop',
 					visible_actions: 'holds a lantern over the case',
 					emotional_state: 'wary',
@@ -1873,6 +1875,8 @@ test('summary provenance: mock summaries are re-analyzed by a live provider; SVG
 		const generated = await json<IdeasResponse>(res);
 		assert.equal(generated.ideas.length, 3);
 		assert.equal(generated.sceneSummary.setting, 'live rainy rooftop');
+		assert.equal(generated.sceneSummary.placement?.letters[0].text,'Wait!');
+		assert.equal((await localApp.request(`/api/panels/${panel.id}/placement`, {method:'POST'})).status,200);
 		assert.equal(analysisCalls, 1);
 		assert.equal(ideaCalls, 1);
 
@@ -1892,6 +1896,11 @@ test('summary provenance: mock summaries are re-analyzed by a live provider; SVG
 		assert.equal(afterBible.project.stylePrompt, 'live ink noir palette');
 		assert.deepEqual(afterBible.project.cast, ['Inspector Mara, 30s, silver bob, trench coat']);
 
+		const manual = {version:1,style:'manga',letters:[{...generated.sceneSummary.placement!.letters[0],text:'Where is my train?'}]};
+		assert.equal((await localApp.request(`/api/panels/${panel.id}/layout`, {
+			method:'PATCH',body:JSON.stringify(manual)
+		})).status,200);
+
 		// A second idea call reuses the fresh live summary instead of calling vision again.
 		res = await localApp.request(`/api/panels/${panel.id}/ideas`, {
 			method: 'POST',
@@ -1902,6 +1911,8 @@ test('summary provenance: mock summaries are re-analyzed by a live provider; SVG
 		const regenerated = await json<IdeasResponse>(res);
 		assert.equal(analysisCalls, 1);
 		assert.equal(ideaCalls, 2);
+		assert.match(JSON.stringify(ideaRequests[1]), /Where is my train/);
+		assert.doesNotMatch(JSON.stringify(ideaRequests[1]), /Wait!/);
 
 		// PATCH edits win after auto-fill.
 		res = await localApp.request(`/api/projects/${projectId}`, {
@@ -1943,4 +1954,25 @@ test('summary provenance: mock summaries are re-analyzed by a live provider; SVG
 		localCtx.db.close();
 		await fs.rm(dir, { recursive: true, force: true });
 	}
+});
+
+test('layout is editable without regenerating art and survives tree rebuilds', async () => {
+	const created = await json<ProjectDetail>(await app.request('/api/projects', {
+		method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({title:'Lettering'})
+	}));
+	const id = created.project.id;
+	const {panel} = await json<UploadPanelResponse>(await app.request(`/api/projects/${id}/panels/upload`, {
+		method:'POST', body:uploadForm(PNG_1X1)
+	}));
+	const letter = {kind:'speech',text:'Look out!',speaker:'Jo',x:25,y:12,tx:40,ty:56,size:4};
+	const save = (letters:unknown[]) => app.request(`/api/panels/${panel.id}/layout`, {
+		method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({version:1,style:'classic',letters})
+	});
+	assert.equal((await save([{...letter,x:101}])).status,400);
+	assert.equal((await save([letter])).status,200);
+	const tree = await json<ProjectTree>(await app.request(`/api/projects/${id}/tree`));
+	assert.deepEqual(tree.roots[0].layout?.letters,[letter]);
+	assert.equal(tree.roots[0].imageUrl,panel.imageUrl);
+	assert.equal(tree.roots[0].renders.length,0);
+	assert.equal((await save([])).status,200);
 });

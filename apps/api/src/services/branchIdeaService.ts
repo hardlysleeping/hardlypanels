@@ -114,6 +114,8 @@ export class BranchIdeaService {
 			cast: project?.cast ?? []
 		};
 		const history = dir === 'before' ? [] : this.buildHistory(panel);
+		const currentMemory = this.memory(panel, summary);
+		if (currentMemory) history.push('Current panel: ' + currentMemory);
 
 		let drafts;
 		try {
@@ -156,19 +158,25 @@ export class BranchIdeaService {
 		return { ideas: current, sceneSummary: summary };
 	}
 
+	private memory(panel: Panel, summary = panel.sceneSummary): string {
+		const letters = panel.layout?.letters ?? (panel.sourceType === 'generated' ? summary?.placement?.letters : []);
+		return [summary?.storyThreads, summary?.camera, ...(letters ?? []).map(l => `${l.speaker || l.kind}: ${l.text}`)]
+			.filter(Boolean).join(' · ').slice(0,650);
+	}
+
 	/** Short ancestor history (oldest first) for continuity when scripting the next panel. */
 	private buildHistory(panel: Panel): string[] {
 		const beats: string[] = [];
 		const guard = new Set<string>();
 		let cursorId: string | null = panel.parentPanelId;
-		while (cursorId && !guard.has(cursorId)) {
+		while (cursorId && !guard.has(cursorId) && beats.length < 4) {
 			guard.add(cursorId);
 			const cursor = this.repo.getPanel(cursorId);
 			if (!cursor) break;
 			const render = cursor.parentRenderId ? this.repo.getRender(cursor.parentRenderId) : null;
 			const idea = render?.idea ?? null;
-			if (idea) beats.push(`${idea.title}: ${idea.description}`);
-			else if (cursor.selectedBranchLabel) beats.push(cursor.selectedBranchLabel);
+			const beat = [idea ? `${idea.title}: ${idea.description}` : cursor.selectedBranchLabel, this.memory(cursor)].filter(Boolean).join(' · ');
+			if (beat) beats.push(beat);
 			cursorId = cursor.parentPanelId;
 		}
 		return beats.reverse().slice(-4);

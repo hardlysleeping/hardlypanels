@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PanelArt from "./PanelArt.svelte";
 	import type { PreviewItem } from '#lib/story.js';
 	import { branchLabel } from '#lib/story.js';
 
@@ -174,28 +175,29 @@
 			{#if zoom === 1}
 				<div
 					class="flex h-full w-full items-center justify-center p-3 touch-pan-y sm:p-6"
+					role="group" aria-label="Swipe through panels"
 					data-backdrop
 					onpointerdown={onSwipeStart}
 					onpointerup={onSwipeEnd}
 					onpointercancel={() => (swipeStart = null)}
 				>
-					<img
+					{#if item.panel}<PanelArt panel={item.panel} alt={item.alt} limit="72dvh" />{:else}<img
 						src={item.src}
 						alt={item.alt}
 						class="max-h-full max-w-full select-none object-contain drop-shadow-2xl"
 						draggable="false"
-					/>
+					/>{/if}
 				</div>
 			{:else}
 				<div class="h-full w-full overflow-auto overscroll-contain bg-ink/60">
 					<div class="flex min-h-full min-w-full items-center justify-center p-3 sm:p-6" data-backdrop>
-						<img
+						{#if item.panel}<div class="shrink-0" style:width={zoom*100+"%"}><PanelArt panel={item.panel} alt={item.alt}/></div>{:else}<img
 							src={item.src}
 							alt={item.alt}
 							class="h-auto max-w-none select-none"
 							style={`width: ${zoom * 100}%;`}
 							draggable="false"
-						/>
+						/>{/if}
 					</div>
 				</div>
 			{/if}

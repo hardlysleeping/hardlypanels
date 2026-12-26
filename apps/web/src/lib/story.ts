@@ -18,6 +18,7 @@ export interface StoryStep {
 }
 
 export interface PreviewItem {
+	panel?: TreePanel;
 	src: string;
 	alt: string;
 	label: string;
@@ -99,6 +100,7 @@ export function buildStorySteps(roots: TreePanel[], pathIds: string[]): StorySte
 /** Build lightbox items for a list of story steps. */
 export function previewItemsFromSteps(steps: StoryStep[]): PreviewItem[] {
 	return steps.map((step, index) => ({
+		panel: step.panel,
 		src: step.panel.imageUrl,
 		alt: `Panel ${index + 1}: ${step.title}`,
 		label: `${index + 1} / ${steps.length} · ${branchLabel(step.branch)}${step.direction === 'before' ? ' · Before' : ''}`,

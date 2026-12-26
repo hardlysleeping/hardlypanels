@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PanelArt from "#lib/components/PanelArt.svelte";
 	import { page } from '$app/state';
 	import type { ProjectTree, TreePanel } from '@hardlypanels/shared';
 	import { api, branchLabel, buildStorySteps, errorMessage, previewItemsFromSteps, type StoryStep } from '#lib';
@@ -71,7 +72,7 @@
 		try {
 			// 1200px gives a crisp downloadable strip even if the display column is 680px.
 			const blob = await stitchPanelsToPng(
-				pathSteps.map((step) => step.panel.imageUrl),
+				pathSteps.map((step) => step.panel),
 				{
 					width: 1200,
 					onProgress: (done, total) => {
@@ -115,7 +116,8 @@
 					<span class="display text-[1.3rem] leading-none">Reader</span>
 				</a>
 				<span class="ml-auto flex shrink-0 items-center gap-1.5">
-					<a href={`/p/${projectId}`} class="btn btn-sm min-h-11">← Workspace</a>
+					<a href={`/p/${projectId}/canvas`} class="btn btn-sm min-h-11">Canvas</a>
+						<a href={`/p/${projectId}`} class="btn btn-sm min-h-11">Create</a>
 				</span>
 			</div>
 			{#if tree}
@@ -178,7 +180,7 @@
 						· {panelCount - pathSteps.length} other {panelCount - pathSteps.length === 1 ? 'branch stays' : 'branches stay'} in the workspace timeline.
 					{/if}
 				</p>
-				{#if isWebtoon && pathSteps.length > 0}
+				{#if pathSteps.length > 0}
 					<div class="mt-4 flex flex-wrap items-center gap-2">
 						<button
 							type="button"
@@ -187,7 +189,7 @@
 							disabled={stitching}
 							aria-busy={stitching ? 'true' : undefined}
 						>
-							{#if stitching}<Spinner size={14} /> Stitching strip…{:else}Download stitched strip (.png){/if}
+							{#if stitching}<Spinner size={14} /> Stitching strip…{:else}Download comic (.png){/if}
 						</button>
 						{#if stitching}
 							<span class="text-xs text-faint" role="status" aria-live="polite">
@@ -218,14 +220,7 @@
 							onclick={() => (lightboxIndex = index)}
 							aria-label={`Open panel ${index + 1} full size`}
 						>
-							<img
-								src={step.panel.imageUrl}
-								alt={`Panel ${index + 1}: ${step.title}`}
-								class="strip-img bg-ink-2"
-								loading={index < 2 ? 'eager' : 'lazy'}
-								decoding="async"
-								draggable="false"
-							/>
+							<PanelArt panel={step.panel} alt={`Panel ${index+1}: ${step.title}`} lazy={index>1}/>
 						</button>
 					{/each}
 				</div>
@@ -274,13 +269,7 @@
 									onclick={() => (lightboxIndex = index)}
 									aria-label={`Open panel ${index + 1} full size`}
 								>
-									<img
-										src={step.panel.imageUrl}
-										alt={`Panel ${index + 1}: ${step.title}`}
-										class="block max-h-[75vh] w-full bg-ink-2 object-contain"
-										loading={index < 2 ? 'eager' : 'lazy'}
-										decoding="async"
-									/>
+									<PanelArt panel={step.panel} alt={`Panel ${index+1}: ${step.title}`} lazy={index>1}/>
 									<span
 										class="absolute bottom-3 right-3 grid h-9 w-9 place-items-center rounded-full border border-cream/15 bg-ink/80 text-sm text-cream"
 										aria-hidden="true"
@@ -347,12 +336,5 @@
 
 	.strip-panel:focus-visible {
 		outline-offset: -3px;
-	}
-
-	.strip-img {
-		display: block;
-		width: 100%;
-		height: auto;
-		margin: 0;
 	}
 </style>

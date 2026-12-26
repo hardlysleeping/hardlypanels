@@ -64,6 +64,12 @@ function jsonInit(method: string, body?: unknown): RequestInit {
 }
 
 export const api = {
+	saveLayout(id: string, layout: import('@hardlypanels/shared').Layout): Promise<import('@hardlypanels/shared').Panel> {
+		return request(`/api/panels/${encodeURIComponent(id)}/layout`, jsonInit('PATCH', layout));
+	},
+	placement(id: string): Promise<import('@hardlypanels/shared').Panel> {
+		return request(`/api/panels/${encodeURIComponent(id)}/placement`, jsonInit('POST'));
+	},
 	health(): Promise<HealthResponse> {
 		return request('/api/health');
 	},

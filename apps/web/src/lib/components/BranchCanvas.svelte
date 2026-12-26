@@ -9,6 +9,9 @@
 	} from '@hardlypanels/shared';
 
 	interface Props {
+		projectId: string;
+		pathIds: string[];
+		selectedId: string;
 		roots: TreePanel[];
 		links: PanelLink[];
 		currentPanelId: string | null;
@@ -16,7 +19,7 @@
 		onFocus: (panelId: string) => void;
 	}
 
-	let { roots, links, currentPanelId, disabled = false, onFocus }: Props = $props();
+	let { projectId, pathIds, selectedId, roots, links, currentPanelId, disabled = false, onFocus }: Props = $props();
 
 	type NodeBranch = BranchType | 'upload';
 
@@ -43,11 +46,11 @@
 		bounds: { minX: number; minY: number; maxX: number; maxY: number } | null;
 	}
 
-	const NODE_W = 176;
-	const NODE_H = 162;
+	const NODE_W = 212;
+	const NODE_H = 202;
 	const COL_STEP = 300;
-	const ROW_STEP = 238;
-	const MIN_ZOOM = 0.3;
+	const ROW_STEP = 258;
+	const MIN_ZOOM = 0.04;
 	const MAX_ZOOM = 2.4;
 
 	const BRANCH_COLORS: Record<NodeBranch, string> = {
@@ -361,7 +364,12 @@
 		return { nodes, edges, bounds };
 	}
 
-	const layout = $derived.by(() => buildLayout(roots, links ?? []));
+	const pathSet = $derived(new Set(pathIds));
+	const nextOnPath = $derived(new Map(pathIds.map((id,i)=>[id,pathIds[i+1]])));
+	const layout = $derived.by(() => buildLayout(roots, links.map(link=>({
+		...link, canonical: nextOnPath.get(link.fromPanelId)===link.toPanelId
+	}))));
+	const mapBounds = $derived(layout.bounds);
 	const nodeById = $derived(new Map(layout.nodes.map((node) => [node.panel.id, node])));
 
 	const displayNodes = $derived(
@@ -431,17 +439,19 @@
 	function fitView(): void {
 		const bounds = layout.bounds;
 		if (!bounds || viewW <= 0 || viewH <= 0) return;
-		const pad = viewW < 480 ? 22 : 38;
+		const pad = viewW < 480 ? 18 : 38;
+		const top = 74;
+		const bottom = viewW < 760 ? 56 : 106;
 		const bw = Math.max(bounds.maxX - bounds.minX, 1);
 		const bh = Math.max(bounds.maxY - bounds.minY, 1);
 		const z = clamp(
-			Math.min((viewW - pad * 2) / bw, (viewH - pad * 2) / bh),
+			Math.min((viewW - pad * 2) / bw, (viewH - top - bottom) / bh),
 			MIN_ZOOM,
 			1.15
 		);
 		zoom = z;
 		panX = (viewW - bw * z) / 2 - bounds.minX * z;
-		panY = (viewH - bh * z) / 2 - bounds.minY * z;
+		panY = (viewH + top - bottom - bh * z) / 2 - bounds.minY * z;
 	}
 
 	function centerOnNode(panelId: string, desiredZoom?: number): void {
@@ -461,6 +471,15 @@
 		}
 	}
 
+	// Keep the viewport in session memory, including when switching to list view.
+	$effect(()=>{
+		const key = 'canvas:'+projectId;
+		return ()=>{
+			if (!initialized) return;
+			try { sessionStorage.setItem(key,JSON.stringify({panX,panY,zoom,currentPanelId})); } catch { /* storage disabled */ }
+		};
+	});
+
 	// Initial framing + auto-center when the current panel changes.
 	let initialized = false;
 	let lastCenteredId: string | null | undefined = undefined;
@@ -474,6 +493,13 @@
 		if (!initialized) {
 			initialized = true;
 			lastCenteredId = current;
+			try {
+				const saved=JSON.parse(sessionStorage.getItem('canvas:'+projectId) ?? 'null');
+				if (saved && saved.currentPanelId===current && [saved.panX,saved.panY,saved.zoom].every(Number.isFinite)) {
+					panX=saved.panX; panY=saved.panY; zoom=clamp(saved.zoom,MIN_ZOOM,MAX_ZOOM);
+					return;
+				}
+			} catch { /* use initial framing */ }
 			if (current && nodeById.has(current)) {
 				const initialZoom = w < 520 ? 0.78 : 0.92;
 				centerOnNode(current, initialZoom);
@@ -596,7 +622,8 @@
 		const buttons = viewportEl.querySelectorAll<HTMLButtonElement>('[data-node-id]');
 		for (const button of buttons) {
 			if (button.dataset.nodeId === panelId) {
-				button.focus();
+				centerOnNode(panelId);
+				button.focus({preventScroll:true});
 				return;
 			}
 		}
@@ -726,10 +753,7 @@
 
 			let marker: EdgeColorKey;
 			let stroke: string;
-			if (edge.branchType) {
-				marker = edge.branchType;
-				stroke = EDGE_COLORS[edge.branchType];
-			} else if (edge.canonical) {
+			if (edge.canonical) {
 				marker = 'ember';
 				stroke = EDGE_COLORS.ember;
 			} else {
@@ -747,7 +771,7 @@
 				marker,
 				dashed: !edge.canonical,
 				opacity: touchesCurrent ? Math.min(1, baseOpacity + 0.16) : baseOpacity,
-				width: edge.canonical ? 2.25 : 1.5,
+				width: edge.canonical ? 3.5 : 1.5,
 				canonical: edge.canonical
 			});
 		}
@@ -781,7 +805,7 @@
 			class="viewport {dragging ? 'dragging' : ''}"
 			style={gridStyle}
 			tabindex="0"
-			role="group"
+			role="tree"
 			aria-label="Canvas viewport — drag or pinch to pan and zoom"
 			aria-describedby="bc-canvas-help"
 			onpointerdown={onPointerDown}
@@ -793,8 +817,7 @@
 		>
 			<div
 				class="world"
-				role="tree"
-				aria-label="Story panels. Use arrow keys to move between panels."
+				role="presentation"
 				style={`transform: translate(${panX}px, ${panY}px) scale(${zoom});`}
 			>
 				{#each displayNodes as item (item.id)}
@@ -803,9 +826,9 @@
 						role="treeitem"
 						data-node
 						data-node-id={item.id}
-						class="node-btn group {item.active ? 'current' : ''}"
+						class={['node-btn group',{preview:selectedId===item.id,alternate:!pathSet.has(item.id),current:item.active}]}
 						disabled={disabled}
-						aria-selected={item.active ? 'true' : 'false'}
+						aria-selected={selectedId===item.id ? 'true' : 'false'}
 						aria-current={item.active ? 'true' : undefined}
 						aria-level={item.node.layer + 1}
 						aria-label={`${item.title} — ${item.branchLabel}, ${item.sourceLabel}${item.active ? ' (current panel)' : ''}`}
@@ -819,6 +842,7 @@
 						{#if item.active}
 							<span class="node-current" aria-hidden="true">Current</span>
 						{/if}
+						<span class="node-title">{item.title}</span>
 						<span class="node-meta">
 							<span class="node-branch">{item.branchLabel}</span>
 							<span class="node-source">{item.branchShort}</span>
@@ -863,10 +887,18 @@
 			</svg>
 		</div>
 
+		{#if mapBounds && layout.nodes.length>3}
+			<svg class="mini" viewBox={`${mapBounds.minX-25} ${mapBounds.minY-25} ${mapBounds.maxX-mapBounds.minX+50} ${mapBounds.maxY-mapBounds.minY+50}`} aria-hidden="true">
+				{#each layout.nodes as n (n.panel.id)}
+					<rect x={n.x} y={n.y} width={NODE_W} height={NODE_H} rx="14" fill={pathSet.has(n.panel.id)?'#ff8a4c':'#756e8d'}/>
+				{/each}
+				<rect x={-panX/zoom} y={-panY/zoom} width={viewW/zoom} height={viewH/zoom} fill="#ffffff18" stroke="white" vector-effect="non-scaling-stroke"/>
+			</svg>
+		{/if}
 		<div class="legend" aria-hidden="true">
 			<span class="legend-item">
 				<svg width="18" height="8" viewBox="0 0 18 8"><path d="M1 4h15" stroke="#ff8a4c" stroke-width="2.2" stroke-linecap="round" /></svg>
-				Canon
+				Reader path
 			</span>
 			<span class="legend-item">
 				<svg width="18" height="8" viewBox="0 0 18 8"><path d="M1 4h15" stroke="#9a93ae" stroke-width="1.8" stroke-dasharray="4 4" stroke-linecap="round" /></svg>
@@ -909,7 +941,7 @@
 <style>
 	.branch-canvas {
 		position: relative;
-		height: clamp(420px, 56vh, 520px);
+		height: 100%;border-radius:0;
 		overflow: hidden;
 		background: var(--color-ink);
 		user-select: none;
@@ -984,6 +1016,9 @@
 		opacity: 0.86;
 	}
 
+	.node-title {display:block;width:100%;padding:.35rem .55rem 0;font-weight:650;font-size:.84rem;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+	.node-btn.alternate:not(.preview):not(:hover):not(:focus-visible){opacity:.67}
+	.node-btn.preview {outline:2px solid var(--color-cream);outline-offset:5px}
 	.node-btn.current {
 		border-color: var(--color-ember);
 		box-shadow:
@@ -993,7 +1028,7 @@
 
 	.node-thumb {
 		display: block;
-		height: 110px;
+		height: 142px;
 		width: 100%;
 		flex-shrink: 0;
 		overflow: hidden;
@@ -1163,6 +1198,8 @@
 		font-variant-numeric: tabular-nums;
 	}
 
+	.mini {position:absolute;right:1rem;bottom:1rem;width:148px;height:92px;background:#100e19e8;border:1px solid var(--color-line);border-radius:.5rem;pointer-events:none;z-index:8}
+	@media (max-width:960px){.mini,.canvas-hint,.legend .legend-item:nth-child(n+4),.legend-sep{display:none!important}.legend{bottom:.7rem!important}}
 	.legend {
 		position: absolute;
 		left: 0.65rem;
@@ -1172,7 +1209,7 @@
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 0.18rem 0.55rem;
-		max-width: calc(100% - 1.3rem);
+		max-width: calc(100% - 185px);
 		pointer-events: none;
 		border: 1px solid var(--color-line-soft);
 		border-radius: 0.7rem;
@@ -1222,7 +1259,7 @@
 
 	@media (max-width: 420px) {
 		.branch-canvas {
-			height: 440px;
+			height: 100%;
 		}
 		.toolbar {
 			left: 0.65rem;

@@ -1,3 +1,5 @@
+import { isLayout } from '@hardlypanels/shared';
+import { HttpError, safeErrorMessage } from '../utils/errors.js';
 import { Hono } from 'hono';
 import type { IdeasResponse, PanelDetail } from '@hardlypanels/shared';
 import { badRequest, notFound } from '../utils/errors.js';
@@ -13,6 +15,32 @@ export function registerPanelRoutes(app: Hono, ctx: AppContext): void {
 			renders: ctx.repo.listRendersForPanel(panel.id)
 		};
 		return c.json(detail);
+	});
+
+	app.patch('/api/panels/:id/layout', async (c) => {
+		const panel = ctx.repo.getPanel(c.req.param('id'));
+		if (!panel) throw notFound('Panel not found');
+		const layout = await c.req.json().catch(() => null);
+		if (!isLayout(layout)) throw badRequest('Invalid panel layout');
+		ctx.repo.saveLayout(panel, layout);
+		return c.json(ctx.repo.getPanel(panel.id)!);
+	});
+
+	// Explicit opt-in for old artwork whose cached read predates lettering.
+	app.post('/api/panels/:id/placement', async (c) => {
+		const panel = ctx.repo.getPanel(c.req.param('id'));
+		if (!panel) throw notFound('Panel not found');
+		if (!panel.sceneSummary?.placement) {
+			if (ctx.text.name === 'mock' || panel.imageUrl.endsWith('.svg')) {
+				throw badRequest('Automatic placement requires a vision model and a raster panel. Add text manually instead.');
+			}
+			try {
+				await ctx.analysis.refresh(panel);
+			} catch (err) {
+				throw new HttpError(502, 'text_provider_error', safeErrorMessage(err));
+			}
+		}
+		return c.json(ctx.repo.getPanel(panel.id)!);
 	});
 
 	app.post('/api/panels/:id/ideas', async (c) => {

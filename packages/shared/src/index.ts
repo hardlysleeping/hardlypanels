@@ -34,6 +34,8 @@ export const MAX_IDEAS_PER_RENDER = 3;
 export const MAX_CUSTOM_PROMPT_CHARS = 2000;
 
 export interface SceneSummary {
+	placement?: import('./lettering.js').Placement;
+	storyThreads?: string;
 	characters: string[];
 	setting: string;
 	visible_actions: string;
@@ -79,6 +81,7 @@ export interface Render {
 }
 
 export interface Panel {
+	layout?: import('./lettering.js').Layout | null;
 	id: string;
 	projectId: string;
 	parentPanelId: string | null;
@@ -285,3 +288,5 @@ export function panelLabel(panel: Pick<Panel, 'selectedBranchLabel' | 'sourceTyp
 	if (panel.sourceType === 'upload') return 'Starting panel';
 	return typeof index === 'number' ? `Branch ${index + 1}` : 'Branch';
 }
+
+export * from './lettering.js';

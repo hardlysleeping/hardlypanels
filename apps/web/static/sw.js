@@ -1,6 +1,6 @@
 /* HardlyPanels service worker: caches the app shell so the PWA opens offline.
    API calls and generated files always go to the network. */
-const CACHE = 'hardlypanels-shell-v3';
+const CACHE = 'hardlypanels-shell-v4';
 const SHELL = ['/', '/manifest.webmanifest', '/favicon.svg'];
 
 self.addEventListener('install', (event) => {

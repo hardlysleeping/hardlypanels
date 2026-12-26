@@ -1,4 +1,5 @@
 import {
+	readPlacement,
 	BRANCH_META,
 	BRANCH_TYPES,
 	type BranchType,
@@ -47,6 +48,8 @@ export function normalizeSceneSummary(raw: unknown): SceneSummary {
 
 	return {
 		characters,
+		placement: readPlacement(obj.placement),
+		storyThreads: asString(obj.storyThreads).slice(0,300),
 		setting: asString(obj.setting, 'Unclear setting'),
 		visible_actions: asString(obj.visible_actions ?? obj.visibleActions, 'A character caught mid-action'),
 		emotional_state: asString(obj.emotional_state ?? obj.emotionalState, 'Tense, anticipating'),
@@ -84,7 +87,11 @@ export function analysisSystemPrompt(): string {
 		'- continuity notes for keeping faces, hair, build and outfits consistent',
 		'- the likely story context or beat this panel represents',
 		'Return strict JSON with exactly these keys:',
-		'{"characters": string[], "setting": string, "visible_actions": string, "emotional_state": string, "style": string, "camera": string, "continuity_notes": string, "likely_story_context": string}',
+		'{"characters": string[], "setting": string, "visible_actions": string, "emotional_state": string, "style": string, "camera": string, "continuity_notes": string, "likely_story_context": string, "storyThreads": string, "placement":{"style":"webtoon|classic|manga|cinematic","existing":boolean,"avoid":[{"x":number,"y":number,"w":number,"h":number}],"letters":[{"kind":"speech|caption|thought|effect","speaker":string,"text":string,"x":number,"y":number,"tx":number,"ty":number}]}}',
+		'In storyThreads summarize unresolved stakes and motivations, including visible dialogue. Do not invent backstory.',
+		'Choose a matching framing preset. Webtoon is borderless, classic is ink with a white gutter, manga has thin black rules, cinematic adds 7 percent top and bottom bars. Use webtoon if a frame would hide details or art is already framed.',
+		'Plan optional lettering separately. All coordinates are percentages 0 to 100 from top left. Mark faces, key actions and existing text as avoid rectangles x,y (top left), width w, height h.',
+		'If already lettered set existing true and return empty letters. Prefer silence when appropriate. Otherwise write 1 or 2 natural lines under 12 words grounded in this beat, in reading order. Use x,y for balloon center in negative space and tx,ty for speaker mouth. Use captions if speaker uncertain. Do not describe the image in dialogue.',
 		'The "style" value should be a reusable locked art-style description (linework, palette, lighting).',
 		'The "characters" entries should each be a full visual descriptor of one recurring character.',
 		'No markdown, no commentary.'
@@ -110,6 +117,7 @@ export function branchSystemPrompt(direction: GenerationDirection = 'after'): st
 		'- action: movement, chase or confrontation',
 		'- mystery: a clue, question or hidden detail',
 		'- comedy: a lighter beat, joke or awkward mishap',
+		'Vary outcomes, not just tone. Carry forward unresolved stakes, respect motivations and previously spoken lines. Vary shot scale and angle. Honor pacing and allow quiet beats.',
 		'If the user has already been shown ideas, do not repeat or rephrase them.',
 		`Each idea must describe ONE new panel image (action, framing, emotional beat), never a full page or dialogue scene.`,
 		'Return strict JSON: {"ideas":[{"type":"natural|drama|twist|action|mystery|comedy","title":string,"description":string,"tone":string,"shot":string}]}',
@@ -416,6 +424,7 @@ export function buildRenderPrompt(input: {
 
 	const lines: string[] = [
 		opening,
+		'Draw clean artwork only. No lettering, text, captions, speech balloons, sound effects, borders or gutters. Leave some natural negative space for later lettering.',
 		referenceLine,
 		'',
 		`Continuity from the ${direction === 'before' ? 'next/current' : 'previous'} panel:\n${describeScene(summary)}`,
