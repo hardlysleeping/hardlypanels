@@ -7,10 +7,9 @@ import type { AppContext } from '../context.js';
 export function registerFileRoutes(app: Hono, ctx: AppContext): void {
 	app.get('/files/*', async (c) => {
 		const rel = c.req.path.replace(/^\/files\//, '');
-		if (!rel || rel.includes('\u0000')) throw notFound('File not found');
 		let buffer: Buffer;
 		try {
-			buffer = await ctx.storage.read(rel);
+			buffer = await ctx.storage.readPublicImage(rel);
 		} catch (err) {
 			if (err instanceof HttpError) throw err;
 			throw notFound('File not found');

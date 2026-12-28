@@ -8,7 +8,9 @@ Upload a comic panel, choose among three ideas, render favorites, pick a continu
 
 ### Generating a page
 
-Select the branches you want to compare. Use **Panels per branch** to pick 1–4 panels and choose a layout. Two branches with three panels each make six image requests and produce two selectable pages. Each page counts as one step in the story. Rerendering repeats the whole page and keeps its original idea version.
+Select the branches you want to compare. Use **Panels per branch** to pick 1–4 panels and choose a layout. Two branches with three panels each make six image requests and produce two selectable pages. Each page counts as one step in the story. Rerendering a finished page repeats the whole page and keeps its original idea version. If a page fails, retrying with the same prompt reuses available saved panels. A changed prompt starts fresh.
+
+Create shows the current panel and how many panels have been saved. Only one render per branch can run at a time. OpenRouter image estimates use up to 20 recent reported charges for the selected model. Actual costs can vary. Estimates exclude text and vision calls. The render card shows image costs returned with the results for that attempt. Check the spending dashboard for other calls, including billed images whose download failed.
 
 For multi-panel pages, Sharp center-crops each image into its cell and adds white gutters. The page follows the original upload’s aspect ratio with a 2048-pixel long edge. Single panels keep the project format. In **Lettering & layout**, use **Move to panel** to place a line, then drag the balloon and its speaker dot. **Preview** hides the editing handles.
 

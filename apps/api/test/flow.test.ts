@@ -106,7 +106,7 @@ test('health reports demo providers when using mocks', async () => {
 	const body = await json<HealthResponse>(res);
 	assert.equal(body.ok, true);
 	assert.deepEqual(body.providers, { text: 'mock', image: 'mock', textModel: 'mock', ideasModel: 'mock', imageModel: 'mock', demo: true });
-	assert.equal(body.version, '0.1.0');
+	assert.equal(body.version, '0.1.1');
 });
 
 test('the full branching loop: upload → ideas → edit → render → select → child ideas → tree', async () => {
@@ -441,6 +441,27 @@ test('validation and not-found errors are structured JSON', async () => {
 	assert.ok(res.status === 404 || res.status === 400);
 });
 
+test('file downloads expose only public artwork and keep private storage internal', async () => {
+	const reference = await ctx.storage.save(PNG_1X1, 'uploads', 'ref-idea_example', 'png');
+	const render = await ctx.storage.save(Buffer.from('<svg/>'), 'renders', 'render_example', 'svg');
+	const partial = await ctx.storage.save(PNG_1X1, 'renders', 'partial/render_example-cell-1', 'png');
+	await fs.symlink(path.join(dataDir, partial.relPath), path.join(dataDir, 'uploads', 'panel_link.png'));
+	for (const file of [reference, render]) {
+		const response = await app.request(file.url);
+		assert.equal(response.status, 200);
+		assert.equal((await response.arrayBuffer()).byteLength, file.bytes);
+	}
+	for (const url of [
+		'/files/hardlypanels.db', '/files/hardlypanels.db-wal', '/files/hardlypanels.db-shm',
+		partial.url, '/files/uploads/panel_link.png', '/files/uploads/panel_other.html'
+	]) {
+		const response = await app.request(url);
+		assert.equal(response.status, 404, url);
+		assert.equal((await response.json()).error.code, 'not_found');
+	}
+	assert.deepEqual(await ctx.storage.read(partial.relPath), PNG_1X1);
+});
+
 test('selecting a pending render is refused with 409', async () => {
 	// A deliberately slow image provider keeps a render pending while we try to select it.
 	const { PanelRenderService } = await import('../src/services/panelRenderService.js');
@@ -491,6 +512,19 @@ test('selecting a pending render is refused with 409', async () => {
 		const recorded = await json<{ renders: Array<{ id: string; status: string }> }>(res);
 		assert.equal(recorded.renders[0].status, 'pending');
 		const pendingId = recorded.renders[0].id;
+		assert.equal(ctx.repo.getRender(pendingId)?.completedPanels, 0);
+		const other = ctx.repo.listIdeasForPanel(panelId).find((idea) => idea.id !== ideaId)!;
+		for (const [url, body] of [
+			[`/api/panels/${panelId}/render`, { ideaIds: [other.id, ideaId] }],
+			[`/api/renders/${pendingId}/rerender`, {}]
+		] as const) {
+			const duplicate = await app.request(url, {
+				method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
+			});
+			assert.equal(duplicate.status, 409);
+			assert.equal((await duplicate.json()).error.code, 'render_in_progress');
+		}
+		assert.equal(ctx.repo.listRendersForPanel(panelId).length, 1);
 
 		res = await app.request(`/api/renders/${pendingId}/select`, { method: 'POST' });
 		assert.equal(res.status, 409);
@@ -499,6 +533,7 @@ test('selecting a pending render is refused with 409', async () => {
 
 		release();
 		await slow.settle();
+		assert.equal(ctx.repo.getRender(pendingId)?.completedPanels, 1);
 	} finally {
 		ctx.renders = original;
 	}

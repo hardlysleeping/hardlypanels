@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { badRequest } from '../utils/errors.js';
+import { badRequest, notFound } from '../utils/errors.js';
 
 const MIME_BY_EXT: Record<string, string> = {
 	png: 'image/png',
@@ -65,6 +65,20 @@ export class LocalStorage {
 
 	async read(relPath: string): Promise<Buffer> {
 		return fs.readFile(this.resolveSafe(relPath));
+	}
+
+	/** Only application-generated image names may cross the HTTP boundary.
+	 * SQLite, its journals and partial render checkpoints share this root. */
+	async readPublicImage(relPath: string): Promise<Buffer> {
+		const upload = /^uploads\/(?:panel_|ref-idea_)[A-Za-z0-9_-]+\.(?:png|jpe?g|webp|gif)$/;
+		const render = /^renders\/render_[A-Za-z0-9_-]+\.(?:png|jpe?g|webp|gif|svg)$/;
+		if (!upload.test(relPath) && !render.test(relPath)) throw notFound('File not found');
+
+		// Allow the configured data root itself to be a symlink, but no redirects within it.
+		const root = await fs.realpath(this.root);
+		const file = path.join(root, relPath);
+		if (await fs.realpath(file) !== file) throw notFound('File not found');
+		return fs.readFile(file);
 	}
 
 	async toDataUrl(fileUrl: string): Promise<string> {

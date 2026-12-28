@@ -22,6 +22,7 @@
 		branchLabel,
 		buildStorySteps,
 		errorMessage,
+		imageCostHint,
 		previewItemsFromSteps,
 		resolveStoryPath,
 		type PreviewItem,
@@ -124,7 +125,9 @@
 	let panelCount = $state(1);
 	let layoutTemplate = $derived(defaultTemplateId(panelCount, isWebtoon ? 'webtoon' : 'panel'));
 	const selectedIds = $derived(Object.keys(selected).filter((id) => selected[id]));
-	const pendingRenders = $derived(renders.some((r) => r.status === 'pending'));
+	const pendingIdeas = $derived(new Set(renders.filter((r) => r.status === 'pending').map((r) => r.branchIdeaId)));
+	const pendingRenders = $derived(pendingIdeas.size > 0);
+	const duplicate = $derived(selectedIds.some((id) => pendingIdeas.has(id)));
 	const renderDirection = $derived.by<GenerationDirection | 'mixed'>(() => {
 		if (renders.length === 0) return 'after';
 		const directions = new Set(renders.map((r) => r.idea?.direction ?? 'after'));
@@ -330,6 +333,7 @@
 		if (!pending || !panelId) {
 			if (hadPending) {
 				hadPending = false;
+				void api.health().then((fresh) => { health = fresh; }).catch(() => {});
 				void refreshTree();
 			}
 			return;
@@ -600,7 +604,7 @@
 
 	async function renderSelected(): Promise<void> {
 		const panelId = currentPanel?.id;
-		if (!panelId || selectedIds.length === 0 || busy) return;
+		if (!panelId || selectedIds.length === 0 || duplicate || busy) return;
 		error = '';
 		notice = '';
 		busy = 'render';
@@ -668,6 +672,7 @@
 		if (busy) throw new Error('Hold on — still working on the last action.');
 		error = '';
 		notice = '';
+		busy = 'render';
 		try {
 			await api.rerender(render.id, prompt);
 			await refreshDetail();
@@ -675,6 +680,8 @@
 			await scrollTo(rendersSection);
 		} catch (err) {
 			throw err instanceof Error ? err : new Error(errorMessage(err));
+		} finally {
+			busy = '';
 		}
 	}
 
@@ -1157,10 +1164,15 @@
 						disabled={busy !== ''}
 					/>
 					<div class="mt-4 flex flex-col items-center gap-2">
+						{#if selectedIds.length}
+							<p role="status" class="text-center text-sm text-muted">
+								{duplicate ? 'A selected branch is already rendering. Deselect it to start the others.' : imageCostHint(health, selectedIds.length * panelCount)}
+							</p>
+						{/if}
 						<button
 							type="button"
 							class="btn btn-primary btn-lg w-full sm:w-auto sm:min-w-[19rem]"
-							disabled={selectedIds.length === 0 || busy !== ''}
+							disabled={selectedIds.length === 0 || duplicate || busy !== ''}
 							onclick={renderSelected}
 						>
 							{#if busy === 'render'}
@@ -1193,6 +1205,8 @@
 							{#each renders as render (render.id)}
 								<RenderCard
 									{render}
+									{health}
+									inProgress={pendingIdeas.has(render.branchIdeaId)}
 									busy={busy !== ''}
 									onChoose={chooseRender}
 									onBranch={branchFrom}

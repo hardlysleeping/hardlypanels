@@ -26,6 +26,12 @@ export class PanelRenderService {
 		private readonly analysis: PanelAnalysisService
 	) {}
 
+	private ensureIdle(ideaId: string): void {
+		if (this.repo.hasPendingRender(ideaId)) {
+			throw conflict('render_in_progress', 'This branch is already rendering. Wait for it to finish before trying again.');
+		}
+	}
+
 	/** Create pending render(s) for the selected ideas and start processing in the background. */
 	requestRenders(panelId: string, input: RenderRequest): Render[] {
 		const panel = this.repo.getPanel(panelId);
@@ -46,6 +52,7 @@ export class PanelRenderService {
 		const ideas = ideaIds.map((id) => {
 			const idea = this.repo.getIdea(id);
 			if (!idea || idea.panelId !== panelId) throw badRequest('Idea does not belong to this panel');
+			this.ensureIdle(id);
 			return idea;
 		});
 
@@ -77,6 +84,7 @@ export class PanelRenderService {
 		const idea = this.repo.getIdea(previous.branchIdeaId);
 		if (!idea) throw badRequest('The idea behind this render no longer exists');
 
+		this.ensureIdle(previous.branchIdeaId);
 		let promptUsed = previous.promptUsed;
 		if (promptOverride !== undefined) {
 			const clean = String(promptOverride).trim().slice(0, 6000);
@@ -240,27 +248,26 @@ export class PanelRenderService {
 	 * Load tiles saved by the failed attempt this render resumes. Any missing or
 	 * unreadable tile is skipped so that cell is simply regenerated.
 	 */
-	private async resumeTiles(renderId: string, count: number): Promise<{ tiles: Array<Buffer | undefined>; urls: string[] }> {
+	private async resumeTiles(renderId: string, count: number): Promise<Array<Buffer | undefined>> {
 		const sourceId = this.repo.getRenderResumeFrom(renderId);
-		if (!sourceId) return { tiles: [], urls: [] };
+		if (!sourceId) return [];
 		const urls = this.repo.getRenderPartial(sourceId).slice(0, count);
 		const tiles: Array<Buffer | undefined> = [];
-		const used: string[] = [];
 		for (const [index, url] of urls.entries()) {
 			if (!url) continue;
 			try {
 				tiles[index] = await this.storage.read(url.slice('/files/'.length));
-				used.push(url);
 			} catch {
 				tiles[index] = undefined;
 			}
 		}
-		return { tiles, urls: used };
+		return tiles;
 	}
 
 	private async processRender(renderId: string): Promise<void> {
 		const render = this.repo.getRender(renderId);
 		if (!render || render.status !== 'pending') return;
+		let costUsd = 0;
 		try {
 			const panel = this.repo.getPanel(render.panelId);
 			if (!panel) throw new Error('Source panel not found');
@@ -330,23 +337,22 @@ export class PanelRenderService {
 				const resume = await this.resumeTiles(render.id, template.count);
 				const partial: Array<string | null> = [];
 				result = await renderPage(this.image, input, template, await this.originalUpload(panel), {
-					resumeTiles: resume.tiles,
-					onTile: async (index, tile) => {
+					resumeTiles: resume,
+					onTile: async (index, tile, tileCost) => {
+						costUsd += tileCost;
 						const saved = await this.storage.save(tile, 'renders', `partial/${render.id}-cell-${index + 1}`, 'png');
 						partial[index] = saved.url;
-						this.repo.setRenderPartial(render.id, partial);
+						this.repo.setRenderPartial(render.id, partial, costUsd);
 					}
 				});
-				/* The composed page supersedes the partial tiles, including any reused from a failed attempt. */
-				for (const url of resume.urls) await this.storage.removeUrl(url).catch(() => {});
-				for (const url of partial) if (url) await this.storage.removeUrl(url).catch(() => {});
 			}
+			costUsd = result.costUsd;
 			const saved = await this.storage.save(result.data, 'renders', render.id, result.ext);
-			this.repo.markRenderDone(render.id, saved.url, result.costUsd);
-			this.repo.touchProject(panel.projectId, nowIso());
+			const obsolete = this.repo.markRenderDone(render.id, saved.url, costUsd, panel.projectId);
+			for (const url of obsolete) await this.storage.removeUrl(url).catch(() => {});
 		} catch (err) {
 			const message = err instanceof HttpError ? err.message : safeErrorMessage(err);
-			this.repo.markRenderFailed(renderId, message, err instanceof PageRenderError ? err.costUsd : 0);
+			this.repo.markRenderFailed(renderId, message, err instanceof PageRenderError ? err.costUsd : costUsd);
 		}
 	}
 }

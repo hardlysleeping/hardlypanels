@@ -15,7 +15,7 @@ import { registerSettingsRoutes } from './routes/settings.js';
 import { registerSpendRoutes } from './routes/spend.js';
 import { providerInfoFor } from './services/settingsService.js';
 
-const APP_VERSION = '0.1.0';
+const APP_VERSION = '0.1.1';
 
 export function createApp(ctx: AppContext): Hono {
 	const app = new Hono();
@@ -40,10 +40,12 @@ export function createApp(ctx: AppContext): Hono {
 	});
 
 	app.get('/api/health', (c) => {
+		const providers = providerInfoFor(ctx.settings.effectiveConfig());
 		const info: HealthResponse = {
 			ok: true,
 			version: APP_VERSION,
-			providers: providerInfoFor(ctx.settings.effectiveConfig())
+			providers,
+			imageEstimate: providers.image === 'openrouter' ? ctx.repo.imageEstimate(providers.imageModel) : null
 		};
 		return c.json(info);
 	});

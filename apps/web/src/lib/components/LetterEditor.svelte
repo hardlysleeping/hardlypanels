@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { findTemplate, kinds, styles, type Layout, type Panel, type Letter } from '@hardlypanels/shared';
 	import { api, errorMessage } from '#lib';
 	import { cellFor, compose, layoutFor } from '#lib/composition.js';
@@ -16,6 +17,30 @@
 	const cells = $derived(findTemplate(panel.layoutTemplate)?.cells ?? []);
 	const active = $derived(draft.letters[index]);
 	const preview = $derived(ratio ? compose(draft, ratio, placement?.avoid, auto, panel.layoutTemplate) : null);
+
+	const emptyLine = $derived(draft.letters.findIndex((line) => !line.text.trim()));
+	const priority = $derived(
+		preview?.issues.find((issue) => issue.blocking) ??
+		preview?.issues.find((issue) => issue.lineIndex === index) ??
+		preview?.issues[0]
+	);
+	const targetLine = $derived(emptyLine >= 0 ? emptyLine : priority?.lineIndex);
+	const feedback = $derived.by(() => {
+		if (!preview) return 'Loading artwork…';
+		if (emptyLine >= 0) return `Line ${emptyLine + 1} is empty. Add text or remove it to save.`;
+		if (!draft.letters.length) return 'Silent panel · Artwork only';
+		return priority?.message ?? 'No lettering warnings';
+	});
+
+	async function editLine(i: number | null | undefined) {
+		if (i == null) return;
+		index = i;
+		cleanPreview = false;
+		await tick();
+		const text = dialog.querySelector('textarea');
+		text?.focus({ preventScroll: true });
+		text?.scrollIntoView({ block: 'end', inline: 'nearest' });
+	}
 
 	function open() {
 		draft = structuredClone($state.snapshot(layoutFor(panel)));
@@ -178,6 +203,16 @@
 					></button>
 				{/if}
 			</div>
+			<div class="mt-2 flex items-center gap-2">
+				<p role="status" class={['text-sm', emptyLine >= 0 || priority ? 'text-ember' : 'text-muted']}>
+					{feedback}
+				</p>
+				{#if targetLine != null}
+					<button class="btn btn-sm min-h-11 shrink-0" disabled={pending} onclick={() => editLine(targetLine)}>
+						Edit line {targetLine + 1}
+					</button>
+				{/if}
+			</div>
 		</div>
 		<fieldset disabled={pending || !ratio} class="flex min-w-0 flex-col gap-3 p-4">
 			<label>
@@ -208,8 +243,7 @@
 					Reflow lines
 				</button>
 				<p class="text-xs text-muted">
-					Reflow moves each line to the nearest clear spot around faces and other lines. Your text
-					stays the same.
+					Reflow tries to avoid marked artwork and other lines. It keeps your text.
 				</p>
 			{/if}
 			<div class="flex flex-wrap gap-1">
@@ -282,12 +316,19 @@
 			{:else}
 				<p class="text-sm text-muted">Silent panel. Add a line above or keep just the artwork.</p>
 			{/if}
-			{#each preview?.warnings ?? [] as warning (warning)}<p class="text-sm text-ember">{warning}</p>{/each}
+			{#each preview?.issues ?? [] as issue (issue.message)}
+				{#if issue.lineIndex != null}
+					<button class="min-h-11 text-left text-sm text-ember underline underline-offset-4" onclick={() => editLine(issue.lineIndex)}>
+						{issue.message}
+					</button>
+				{:else}
+					<p class="text-sm text-ember">{issue.message}</p>
+				{/if}
+			{/each}
 			{#if message}<p role="status" class="text-sm text-ember">{message}</p>{/if}
 			<button
 				class="btn btn-primary"
-				disabled={draft.letters.some((l) => !l.text.trim()) ||
-					preview?.overflow}
+				disabled={emptyLine >= 0 || preview?.overflow}
 				onclick={save}
 			>
 				{pending ? 'Working…' : 'Save layout'}

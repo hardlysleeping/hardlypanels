@@ -132,7 +132,13 @@ try {
 
 	await button('Lettering & layout').click();
 	await page.getByRole('button', { name: /^\+ speech$/i }).click();
+	const feedback = page.locator('dialog .studio [role="status"]');
+	await page.locator('dialog textarea').fill('   ');
+	assert.match(await feedback.innerText(), /Line 1 is empty/);
+	assert.ok(await button('Save layout').isDisabled());
 	await page.locator('dialog textarea').fill('Do not miss the last train!');
+	assert.doesNotMatch(await feedback.innerText(), /is empty/);
+	assert.ok(await button('Save layout').isEnabled());
 	await page.locator('dialog select').selectOption('classic');
 	const chosen = page.locator('dialog .handle.chosen');
 	await chosen.waitFor({ state: 'visible' });
@@ -284,10 +290,28 @@ try {
 		(await page.evaluate(() => document.documentElement.scrollWidth)) <= 390,
 		'narrow lettering editor overflows horizontally'
 	);
+	await page.getByRole('button', { name: /^\+ speech$/i }).click();
+	await button('1 · speech').click();
+	await page.locator('dialog').getByRole('button', { name: 'Preview', exact: true }).click();
+	await button('Edit line 2').click();
+	assert.equal(await chosen.getAttribute('aria-label'), 'Move line 2');
+	assert.ok(await chosen.isVisible());
+	assert.ok(await page.locator('dialog textarea').evaluate((el) => document.activeElement === el));
+	await page.locator('dialog textarea').fill('On my way.');
+	assert.doesNotMatch(await feedback.innerText(), /is empty/);
+	assert.ok(await button('Save layout').isEnabled());
 	await page.locator('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
 	await page.locator('dialog').waitFor({ state: 'hidden' });
 	await page.setViewportSize({ width: 1240, height: 900 });
 
+	// Supply price history to the UI only. The actual image provider remains a mock.
+	await page.route('**/api/health', async (route) => {
+		const response = await route.fetch();
+		const info = await response.json();
+		info.providers.image = 'openrouter';
+		info.imageEstimate = { meanUsd: 0.25, samples: 4 };
+		await route.fulfill({ response, json: info });
+	});
 	// Insert before from the canvas: generate, render, choose, and verify the splice.
 	await page.goto(`${baseUrl}/p/${projectId}/canvas`);
 	await page.locator('[data-node-id]').first().waitFor();
@@ -304,8 +328,36 @@ try {
 	await count.press('ArrowRight');
 	await button('Tall left, two right').click();
 	await page.getByText('1 branch × 3 panels · 3 images to generate').waitFor();
-	await button('Render 1 selected branch').click();
+	await page.getByText('About $0.750 for images · Based on 4 recent charges for this model', { exact: true }).waitFor();
+	const mockEdit = ctx.image.edit.bind(ctx.image);
+	const generatedCells = [];
+	let failSecond;
+	const blocked = new Promise((resolve) => { failSecond = resolve; });
+	ctx.image.edit = async (input) => {
+		generatedCells.push(input.cell.number);
+		if (generatedCells.length === 2) {
+			await blocked;
+			throw new Error('Simulated interruption');
+		}
+		return { ...await mockEdit(input), costUsd: 0.25 };
+	};
+	try {
+		await button('Render 1 selected branch').click();
+		await page.getByText('Rendering panel 2 of 3').waitFor();
+		assert.equal(await page.locator('#renders progress').getAttribute('value'), '1');
+	} finally {
+		failSecond();
+	}
+	await page.getByText('1 of 3 panels saved').waitFor();
+	const failed = page.locator('[data-render-status="failed"]');
+	await failed.getByText('$0.250 reported for this attempt').waitFor();
+	await failed.getByText(/Rerender · About \$0\.500/).waitFor();
+	await button('Retry 2 missing panels').click();
 	await button('Choose as previous').waitFor({ timeout: 20000 });
+	assert.deepEqual(generatedCells, [1, 2, 2, 3]);
+	await page.getByText('$0.500 reported for this attempt').waitFor();
+	ctx.image.edit = mockEdit;
+	await page.unroute('**/api/health');
 	await button('Choose as previous').click();
 	await page.getByText('Previous panel created and placed before the current one.').waitFor();
 
@@ -340,6 +392,93 @@ try {
 	assert.equal(await chosen.isVisible(), false);
 	await button('Save layout').click();
 	await page.locator('dialog').waitFor({ state: 'hidden' });
+
+	// Phone Reader: the first speaker points at the next balloon's requested center.
+	// Use an optional local JPEG for visual checks without committing private artwork.
+	await page.setViewportSize({ width: 390, height: 844 });
+	const { project: scene } = await call('projects', { title: 'Two speakers' });
+	const art = process.env.LETTERING_JPEG;
+	const imageUrl = art
+		? (await ctx.storage.save(fs.readFileSync(art), 'renders', 'render_scene', 'jpg')).url
+		: rootPanel.imageUrl;
+	const letters = [
+		{ kind: 'speech', speaker: 'Visitor', text: 'Who sent you?', size: 4, x: 24, y: 12, tx: 45, ty: 34 },
+		{ kind: 'speech', speaker: 'Guard', text: 'Nobody. I came here on my own.', size: 4, x: 45, y: 34, tx: 66, ty: 49 }
+	];
+	const sceneLayout = { version: 1, style: 'webtoon', letters };
+	const panel = ctx.repo.insertPanel({
+		...rootPanel, id: 'panel_scene', projectId: scene.id, imageUrl, sourceType: 'generated',
+		sceneSummary: { ...ctx.repo.getPanel(rootPanel.id).sceneSummary,
+			placement: { ...sceneLayout, existing: false, avoid: [{ x: 61, y: 44, w: 12, h: 16 }] } }
+	});
+	ctx.repo.setCurrentPanel(scene.id, panel.id);
+	await page.goto(`${baseUrl}/p/${scene.id}/read`);
+	const overlay = page.locator('img.overlay').first();
+	await overlay.waitFor();
+	const svgUrl = await overlay.getAttribute('src');
+	const boxes = await overlay.evaluate((img) => {
+		const svg = new DOMParser().parseFromString(decodeURIComponent(img.src.split(',')[1]), 'image/svg+xml');
+		const height = svg.documentElement.viewBox.baseVal.height;
+		return Array.from(svg.querySelectorAll('rect'), (r) => ({
+			x: +r.getAttribute('x') / 10, y: +r.getAttribute('y') * 100 / height,
+			w: +r.getAttribute('width') / 10, h: +r.getAttribute('height') * 100 / height
+		}));
+	});
+	assert.equal(boxes.length, 2);
+	for (const box of boxes) {
+		for (const { tx, ty } of letters) {
+			assert.ok(tx < box.x || tx > box.x + box.w || ty < box.y || ty > box.y + box.h, 'covered speaker');
+		}
+	}
+	// A visible tip alone is insufficient if the next balloon covers the tail.
+	for (const [i, box] of boxes.entries()) {
+		const other = boxes[1 - i];
+		for (let step = 1; step < 20; step++) {
+			const t = step / 20;
+			const x = (box.x + box.w / 2) * (1 - t) + letters[i].tx * t;
+			const y = (box.y + box.h / 2) * (1 - t) + letters[i].ty * t;
+			assert.ok(x < other.x || x > other.x + other.w || y < other.y || y > other.y + other.h, 'tail crosses balloon');
+		}
+	}
+	assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 390));
+	const [sceneDownload] = await Promise.all([page.waitForEvent('download'), button('Download comic (.png)').click()]);
+	await sceneDownload.saveAs(downloadedStrip);
+	const scenePng = 'data:image/png;base64,' + fs.readFileSync(downloadedStrip).toString('base64');
+	const matches = await page.evaluate(async ([svg, png]) => {
+		const pixels = async (url, width, height) => {
+			const img = new Image();
+			img.src = url;
+			await img.decode();
+			const canvas = document.createElement('canvas');
+			canvas.width = width ?? img.naturalWidth;
+			canvas.height = height ?? img.naturalHeight;
+			const context = canvas.getContext('2d');
+			context.drawImage(img, 0, 0, canvas.width, canvas.height);
+			return context.getImageData(0, 0, canvas.width, canvas.height);
+		};
+		const actual = await pixels(png);
+		const expected = await pixels(svg, actual.width, actual.height);
+		let opaque = 0, same = 0;
+		for (let i = 0; i < expected.data.length; i += 4) {
+			if (expected.data[i + 3] !== 255) continue;
+			opaque++;
+			if ([0, 1, 2].every((c) => actual.data[i+c] === expected.data[i+c])) same++;
+		}
+		return same / opaque;
+	}, [svgUrl, scenePng]);
+	assert.ok(matches > 0.99, `Reader and export disagree on lettering pixels: ${matches}`);
+	if (process.env.LETTERING_SCREENSHOT) {
+		await page.locator('.reader-page-turn').screenshot({ path: process.env.LETTERING_SCREENSHOT });
+	}
+
+	// Manual edits stay fixed and must warn even if the obstructing line is drawn later.
+	await call(`panels/${panel.id}/layout`, sceneLayout, 'PATCH');
+	await page.reload();
+	await page.getByText(/Line 1's speaker tail points into line 2/).first().waitFor({ state: 'attached' });
+	await call(`panels/${panel.id}/layout`, { ...sceneLayout, letters: [] }, 'PATCH');
+	await page.reload();
+	await page.locator('.reader-page-turn').waitFor();
+	assert.equal(await page.locator('img.overlay').count(), 0, 'silent edit must override vision');
 	assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join('; ')}`);
 	console.log(
 		`Browser regression passed: siblings=${firstSibling.id},${currentSibling.id} png=${png.width}x${png.height} white=${png.white}`

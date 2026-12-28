@@ -8,9 +8,11 @@ Types come from `@hardlypanels/shared`.
 
 `GET /api/health` → 200
 ```json
-{ "ok": true, "version": "0.1.0", "providers": { "text": "mock", "image": "mock", "textModel": "mock", "imageModel": "mock", "demo": true } }
+{ "ok": true, "version": "0.1.1", "imageEstimate": null, "providers": { "text": "mock", "image": "mock", "textModel": "mock", "imageModel": "mock", "demo": true } }
 ```
 `text` ∈ `openrouter|local|mock`, `image` ∈ `openrouter|local|mock`, `demo` is true when either provider is mock. Values reflect the effective configuration (Settings overrides env on every request). One OpenRouter key drives both halves: when it exists (Settings or env) and a half's source is `openrouter`, that half is live.
+
+`imageEstimate` is `{ meanUsd, samples }` for the latest 20 positive provider-reported OpenRouter image charges matching the active model. It is null for mock or local providers and when there are no matching charges.
 
 ## Settings
 
@@ -104,8 +106,9 @@ The first live vision analysis auto-fills `stylePrompt` from the panel's observe
 `BranchIdea` includes `referenceImageUrl: string | null` (`null` for non-custom ideas) and `direction: 'after' | 'before'` (default `after`). `Render.idea` also carries `direction`.
 
 `POST /api/panels/:id/render` → 202 `{ renders: Render[] }` (pending rows, processed in the background).
-- Body `{ ideaIds: string[] (1–3), prompt?: string }`. A custom `prompt` is allowed only with a single idea (≤ 6000 chars, non-empty).
-- Every idea id must exist and belong to the panel; otherwise 400.
+- Body `{ ideaIds: string[] (1–3), panelCount?: 1–4, layoutTemplate?: string, prompt?: string }`. A custom `prompt` is allowed only with a single idea (≤ 6000 chars, non-empty).
+- Every idea id must exist and belong to the panel. Invalid ids return 400. If any requested branch already has a pending render, both render and rerender return 409 `render_in_progress` before starting new work.
+- `completedPanels` counts saved checkpoints on pending or failed attempts and equals `panelCount` on success. Once a retry succeeds, its predecessors no longer have saved checkpoints. `costUsd` is scoped to this attempt.
 - Renderer: **OpenRouter Image API** (`POST <OPENROUTER_BASE_URL>/api/v1/images` with the OpenRouter key, `model`, `prompt`, `input_references` = [source panel, optional custom reference], `aspect_ratio` `9:16` for `webtoon` / `1:1` for `panel`, `n: 1`, `response_format: 'b64_json'`; accepts `data[0].b64_json` or downloads `data[0].url`, records `usage.cost` as `costUsd`, and maps 401/402/403/429/5xx to friendly messages that never leak the key or data URLs), local `/images/edits` (OpenAI-compatible) or mock SVG storyboard (1024×1024 for panels, 720×1280 tall vertical for `webtoon` format, labelled NEXT/PREVIOUS by direction, cost 0). Images are saved under `<dataDir>/renders/<renderId>.<ext>`.
 - Prompt is `buildRenderPrompt(summary, idea, { direction, bible: { stylePrompt, cast }, format })` unless `promptUsed` is overridden: after-ideas ask for the panel immediately AFTER the attached reference panel, before-ideas ask for the panel immediately BEFORE / leading into it; the STORY BIBLE block keeps characters and art style consistent; `webtoon` asks for a tall portrait vertical webtoon panel designed to stack seamlessly with the reference panel, edge-to-edge colour, no gutters or outer border.
 
@@ -124,10 +127,11 @@ The first live vision analysis auto-fills `stylePrompt` from the panel's observe
 
 `POST /api/renders/:id/rerender` → 202 `{ render: Render }` (new pending row sharing the same panel + idea).
 - Body optional `{ prompt?: string }`; when provided it must be non-empty and becomes the new row's `promptUsed`; otherwise the previous row's `promptUsed` is reused (or rebuilt if empty).
+- Retrying a failed multi-panel page with the same prompt reuses saved tiles. Each attempt records only its own new tile costs. A failed final save leaves the tiles available for another attempt. After the finished image and database update succeed, the server retires the retry chain’s checkpoints and removes their files on a best-effort basis.
 
 ## Files
 
-`GET /files/*` → raw bytes from `<dataDir>` with traversal guard, `Content-Type` from extension, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'`, `Cache-Control: private, max-age=31536000, immutable`. Missing → 404 JSON.
+`GET /files/*` → uploaded panels, custom reference images and finished renders only, `Content-Type` from extension, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'`, `Cache-Control: private, max-age=31536000, immutable`. Missing files, SQLite data, partial render tiles and symlink redirects within the data directory return 404 JSON.
 
 ## Static web app
 
@@ -140,7 +144,7 @@ All non-API GET routes serve `apps/web/build`: existing files by path, `index.ht
 - `branch_ideas(id, panel_id, branch_type, title, description, tone, shot_suggestion, reference_image_url, direction DEFAULT 'after', created_at)`
 - `panel_edges(id PK, project_id, from_panel_id, to_panel_id, canonical 0/1, branch_type NULL, created_at, UNIQUE(from_panel_id, to_panel_id))` + indexes
 - `settings(key PK, value, updated_at)` — provider keys/models/sources and local server settings
-- `renders(id, panel_id, branch_idea_id, prompt_used, image_url, status, error, cost_usd, selected_panel_id, created_at, updated_at)`
+- `renders(id, panel_id, branch_idea_id, prompt_used, image_url, status, error, cost_usd, selected_panel_id, created_at, layout_template, idea_json, partial_json, resume_from)`
 - `project_state(project_id PK, current_panel_id)`
 
 Migrations are additive through `ensureColumn` on open; existing databases keep their data.

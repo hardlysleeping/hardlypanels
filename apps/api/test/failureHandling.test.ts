@@ -98,14 +98,18 @@ test('server start fails orphaned pending renders and keeps their row inspectabl
 			branchIdeaId: 'idea_orphaned',
 			promptUsed: 'next beat',
 			createdAt: new Date().toISOString(),
-			layoutTemplate: 'full',
+			layoutTemplate: 'two-rows',
 			idea: null
 		});
+		const tile = await ctx.storage.save(PNG_1X1, 'renders', 'partial/render_orphaned-cell-1', 'png');
+		ctx.repo.setRenderPartial('render_orphaned', [tile.url], 0.25);
 		assert.equal(ctx.renders.reconcilePending(), 1);
 		const orphaned = ctx.repo.getRender('render_orphaned');
 		assert.equal(orphaned?.status, 'failed');
 		assert.match(orphaned?.error ?? '', /restarted before this render finished/);
-		assert.equal(orphaned?.costUsd, 0);
+		assert.equal(orphaned?.costUsd, 0.25);
+		assert.deepEqual(ctx.repo.getRenderPartial('render_orphaned'), [tile.url]);
+		assert.deepEqual(await ctx.storage.read(tile.relPath), PNG_1X1);
 		assert.equal(ctx.renders.reconcilePending(), 0);
 	} finally {
 		ctx.db.close();
@@ -267,6 +271,10 @@ test('rerendering a failed multi-panel page reuses succeeded tiles and pays only
 		);
 		assert.equal(first.status, 'failed');
 		assert.equal(first.costUsd, 0.25);
+		assert.equal(first.completedPanels, 1);
+		const health = await (await app.request('/api/health')).json();
+		assert.deepEqual(health.imageEstimate, { meanUsd: 0.25, samples: 1 });
+		assert.equal(ctx.repo.imageEstimate('unrelated-model'), null);
 		const firstPartial = ctx.repo.getRenderPartial(first.id).filter(Boolean) as string[];
 		assert.equal(firstPartial.length, 1);
 		assert.match(firstPartial[0], /partial\/.+cell-1\.png$/);
@@ -285,6 +293,8 @@ test('rerendering a failed multi-panel page reuses succeeded tiles and pays only
 		const done = ctx.repo.getRender(retried.id)!;
 		assert.equal(done.status, 'done', done.error ?? '');
 		assert.equal(done.costUsd, 0.5);
+		assert.equal(done.completedPanels, 3);
+		assert.equal(ctx.repo.getRender(first.id)?.completedPanels, 0);
 		assert.equal(ctx.repo.getRenderPartial(retried.id).length, 0);
 		await assert.rejects(fs.access(path.join(dir, firstPartial[0].slice('/files/'.length))));
 		const composed = await sharp(Buffer.from(await (await app.request(done.imageUrl!)).arrayBuffer())).metadata();
@@ -304,6 +314,59 @@ test('rerendering a failed multi-panel page reuses succeeded tiles and pays only
 		ctx.db.close();
 		server.closeAllConnections?.();
 		await new Promise<void>((resolve) => server.close(() => resolve()));
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});
+
+test('a failed final save keeps all paid tiles across retries until the page is durable', async () => {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hardlypanels-save-'));
+	const ctx = createContext(resolveConfig({ HARDLYPANELS_DATA_DIR: dir, TEXT_PROVIDER: 'mock', IMAGE_PROVIDER: 'mock' }));
+	const app = createApp(ctx);
+	try {
+		const project = await app.request('/api/projects', {
+			method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Disk full' })
+		});
+		const form = new FormData();
+		form.set('image', new File([PNG_1X1], 'panel.png', { type: 'image/png' }));
+		const upload = await app.request(`/api/projects/${(await project.json()).project.id}/panels/upload`, { method: 'POST', body: form });
+		const panelId = (await upload.json()).panel.id;
+		const { ideas } = await ctx.ideas.generate(panelId);
+		const tile = await sharp({ create: { width: 16, height: 16, channels: 3, background: 'red' } }).png().toBuffer();
+		let calls = 0;
+		ctx.image.edit = async () => {
+			calls++;
+			return { data: tile, ext: 'png', costUsd: 0.25 };
+		};
+		const save = ctx.storage.save.bind(ctx.storage);
+		ctx.storage.save = async (data, folder, id, ext) => {
+			if (folder === 'renders' && !id.startsWith('partial/')) throw new Error('disk full');
+			return save(data, folder, id, ext);
+		};
+		const [first] = ctx.renders.requestRenders(panelId, { ideaIds: [ideas[0].id], panelCount: 2, layoutTemplate: 'two-rows' });
+		await ctx.renders.settle();
+		assert.match(ctx.repo.getRender(first.id)?.error ?? '', /disk full/);
+		assert.equal(ctx.repo.getRender(first.id)?.costUsd, 0.5);
+		const second = ctx.renders.rerender(first.id);
+		await ctx.renders.settle();
+		assert.equal(ctx.repo.getRender(second.id)?.status, 'failed');
+		assert.equal(ctx.repo.getRender(second.id)?.costUsd, 0);
+		assert.equal(calls, 2);
+		const attempts = [first, second];
+		for (const attempt of attempts) assert.equal(ctx.repo.getRenderPartial(attempt.id).length, 2);
+
+		ctx.storage.save = save;
+		const last = ctx.renders.rerender(second.id);
+		await ctx.renders.settle();
+		const done = ctx.repo.getRender(last.id)!;
+		assert.equal(done.status, 'done', done.error ?? '');
+		assert.equal(done.costUsd, 0);
+		assert.equal(calls, 2);
+		assert.equal((await app.request(done.imageUrl!)).status, 200);
+		for (const attempt of [...attempts, last]) assert.deepEqual(ctx.repo.getRenderPartial(attempt.id), []);
+		assert.deepEqual(await fs.readdir(path.join(dir, 'renders', 'partial')), []);
+	} finally {
+		await ctx.renders.settle();
+		ctx.db.close();
 		await fs.rm(dir, { recursive: true, force: true });
 	}
 });

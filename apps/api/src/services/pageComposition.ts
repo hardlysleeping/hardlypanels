@@ -114,10 +114,10 @@ export async function renderPage(
 				previous = 'data:image/png;base64,' + tile.toString('base64');
 			}
 		}
+		const data = await sharp({ create: { width, height, channels: 3, background: 'white' } })
+			.composite(layers).png().toBuffer();
+		return { data, costUsd, ext: 'png' };
 	} catch (err) {
 		throw new PageRenderError(err instanceof Error ? err.message : 'Page render failed', costUsd);
 	}
-	const data = await sharp({ create: { width, height, channels: 3, background: 'white' } })
-		.composite(layers).png().toBuffer();
-	return { data, costUsd, ext: 'png' };
 }

@@ -86,6 +86,8 @@ export interface Render {
 	selectedPanelId: string | null;
 	/** Number of generated panel images composed into this render (1–4). */
 	panelCount: number;
+	/** Saved cells on an unfinished attempt, or all cells on a finished page. */
+	completedPanels: number;
 	/** Built-in layout template id chosen before generation (e.g. `wide-top-split`). */
 	layoutTemplate: string;
 	createdAt: string;
@@ -189,6 +191,7 @@ export interface HealthResponse {
 	ok: true;
 	version: string;
 	providers: ProviderInfo;
+	imageEstimate: { meanUsd: number; samples: number } | null;
 }
 
 export interface SecretStatus {

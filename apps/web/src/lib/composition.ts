@@ -69,7 +69,36 @@ export function cellFor(letter: Letter, cells: Region[]) {
 	return cells.reduce((a, b) => distance(a) <= distance(b) ? a : b);
 }
 
-function place(l: Letter, w: number, h: number, avoid: Region[], auto: boolean, bounds: Region) {
+function speakerTip(l: Letter, cell: Region) {
+	if (!l.text.trim() || (l.kind !== 'speech' && l.kind !== 'thought')) return null;
+	return {
+		x: Math.max(cell.x + 0.7, Math.min(cell.x + cell.w - 0.7, l.tx)),
+		y: Math.max(cell.y + 0.7, Math.min(cell.y + cell.h - 0.7, l.ty))
+	};
+}
+
+// Clip the tail centerline against a balloon, leaving room for the curved stroke.
+function crosses(from: Region, tip: ReturnType<typeof speakerTip>, box: Region) {
+	if (!tip) return false;
+	let start = 0, end = 1;
+	for (const axis of ['x', 'y'] as const) {
+		const dimension = axis === 'x' ? 'w' : 'h';
+		const origin = from[axis] + from[dimension] / 2;
+		const delta = tip[axis] - origin;
+		const low = box[axis] - 2 - origin;
+		const high = low + box[dimension] + 4;
+		if (!delta) {
+			if (low > 0 || high < 0) return false;
+			continue;
+		}
+		start = Math.max(start, Math.min(low / delta, high / delta));
+		end = Math.min(end, Math.max(low / delta, high / delta));
+	}
+	return start <= end;
+}
+
+function place(l: Letter, w: number, h: number, avoid: Region[], auto: boolean, bounds: Region,
+	tips: Array<ReturnType<typeof speakerTip>>, previous: Region[]) {
 	const candidates = [[l.x, l.y]];
 	if (auto) {
 		for (const y of [0, 0.25, 0.5, 0.75, 1]) {
@@ -85,10 +114,15 @@ function place(l: Letter, w: number, h: number, avoid: Region[], auto: boolean, 
 			w, h
 		};
 		const collision = avoid.reduce((sum, r) => sum + overlap(box, r), 0);
-		const hidesTail = (l.kind === 'speech' || l.kind === 'thought') && containsPoint(box, l.tx, l.ty);
+		// Leave visible space between a tip and the next balloon's outline.
+		const hidesTail = tips.some((tip) => tip &&
+			tip.x >= box.x - 3 && tip.x <= box.x + box.w + 3 &&
+			tip.y >= box.y - 3 && tip.y <= box.y + box.h + 3);
+		const crossesTail = auto && previous.some((other, i) =>
+			crosses(other, tips[i], box) || crosses(box, tips[previous.length], other));
 		return {
 			box,
-			score: collision * 100 + (hidesTail ? 500 : 0) +
+			score: collision * 100 + (hidesTail ? 500 : 0) + (crossesTail ? 250 : 0) +
 				Math.hypot(box.x + w / 2 - l.x, box.y + h / 2 - l.y)
 		};
 	});
@@ -101,10 +135,16 @@ export function compose(layout: Layout, ratio: number, regions: Region[] = [], a
 	const cells = findTemplate(templateId)?.cells ?? [{ x: 0, y: 0, w: 100, h: 100 }];
 	const H = 1000 * ratio;
 	const { style, letters } = layout;
+	// Reserve speaker targets in both reading directions, even for later lines.
+	const tips = letters.map((letter) => speakerTip(letter, cellFor(letter, cells)));
+	const visible = new Set<number>();
 	const avoid = [...regions];
 	const boxes: Region[] = [];
 	const markup: string[] = [];
-	const warnings = new Set<string>();
+	const issues: { message: string; lineIndex: number | null; blocking: boolean }[] = [];
+	function warn(line: number, message: string, blocking = false) {
+		issues.push({ message, lineIndex: line - 1, blocking });
+	}
 	let overflow = false;
 	const singleCell = cells.length === 1;
 	if (singleCell && (style === 'classic' || style === 'manga')) {
@@ -152,19 +192,17 @@ export function compose(layout: Layout, ratio: number, regions: Region[] = [], a
 		const { size, lines, font, lineHeight, w, h } = measured;
 		if (!fits()) {
 			overflow = true;
-			warnings.add(`Line ${line} is too tall for this panel. Shorten the text.`);
+			warn(line, `Line ${line} is too tall for this panel. Shorten the text.`, true);
 		}
-		else if (size < l.size * 10) warnings.add(`Line ${line} was reduced to fit its panel.`);
-		const box = place(l, w / 10, Math.min(bounds.h, (h / H) * 100), avoid, auto, bounds);
+		else if (size < l.size * 10) warn(line, `Line ${line} was reduced to fit its panel.`);
+		const box = place(l, w / 10, Math.min(bounds.h, (h / H) * 100), avoid, auto, bounds, tips, boxes);
 		if (regions.some((region) => overlap(box, region) > 1))
-			warnings.add(`Line ${line} overlaps protected artwork.`);
+			warn(line, `Line ${line} overlaps protected artwork. Move the line or try Reflow lines.`);
 		boxes.forEach((other, earlier) => {
-			if (overlap(box, other) > 1) warnings.add(`Line ${line} overlaps line ${earlier + 1}.`);
+			if (overlap(box, other) > 1) warn(line, `Line ${line} overlaps line ${earlier + 1}. Drag the lines apart.`);
 		});
 		boxes.push(box);
 		avoid.push(box);
-		if (auto && regions.length === 0 && letters.length > 0)
-			warnings.add('Automatic placement has no protected areas from the scene read. Check the balloons by eye.');
 		if (!l.text.trim() || !fits()) continue;
 		const x = box.x * 10,
 			y = (box.y * H) / 100,
@@ -173,8 +211,10 @@ export function compose(layout: Layout, ratio: number, regions: Region[] = [], a
 		const dark = caption && style === 'cinematic';
 		const fill = dark ? '#111' : caption && style === 'classic' ? '#ffea96' : 'white';
 		const ink = dark ? 'white' : '#101015';
-		const tx = Math.max(cell.x + 0.7, Math.min(cell.x + cell.w - 0.7, l.tx));
-		const ty = Math.max(cell.y + 0.7, Math.min(cell.y + cell.h - 0.7, l.ty));
+		visible.add(index - 1);
+		const tip = tips[index - 1];
+		const tx = tip?.x ?? l.tx;
+		const ty = tip?.y ?? l.ty;
 		const dx = tx * 10 - cx,
 			dy = (ty * H) / 100 - cy;
 		const distance = Math.max(1, Math.hypot(dx, dy));
@@ -182,19 +222,8 @@ export function compose(layout: Layout, ratio: number, regions: Region[] = [], a
 			py = (-dx / distance) * size * 0.62;
 		const tail = `M${cx + px} ${cy + py} Q${cx + dx * 0.68 + px} ${cy + dy * 0.68 + py} ${cx + dx} ${cy + dy} Q${cx + dx * 0.5 - px * 0.25} ${cy + dy * 0.5 - py * 0.25} ${cx - px} ${cy - py}`;
 		const shape = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${caption ? 3 : Math.min(w, h, size * 3.4) * 0.4}"`;
-		if (l.kind === 'speech' || l.kind === 'thought') {
-			if (!containsPoint(cell, l.tx, l.ty)) warnings.add(`Line ${line}’s tail stops at the panel edge. Move the orange dot inside the panel.`);
-			if (containsPoint(box, tx, ty)) {
-				warnings.add(`Line ${line}'s speaker tail is hidden inside its balloon.`);
-			} else {
-				const target = boxes.findIndex((other, j) => j !== index - 1 && containsPoint(other, l.tx, l.ty));
-				if (target >= 0) {
-					warnings.add(`Line ${line}'s speaker tail points into line ${target + 1}.`);
-				} else if (auto && regions.length > 0 && !regions.some((region) => containsPoint(region, l.tx, l.ty))) {
-					warnings.add(`Line ${line}'s speaker tail does not land on a marked face or figure.`);
-				}
-			}
-		}
+		if (tip && !containsPoint(cell, l.tx, l.ty))
+			warn(line, `Line ${line}’s tail stops at the panel edge. Move the orange dot inside the panel.`);
 		if (!effect) {
 			markup.push(`<g stroke="#101015" stroke-width="5" fill="${fill}">`);
 			if (l.kind === 'speech') markup.push(`<path d="${tail}"/>`);
@@ -212,11 +241,32 @@ export function compose(layout: Layout, ratio: number, regions: Region[] = [], a
 			)
 		);
 	}
+	// Manual layouts can point into a later balloon. Check the finished layout
+	// using the same cell-clamped coordinates as the SVG.
+	for (const i of visible) {
+		const tip = tips[i];
+		if (!tip) continue;
+		const line = i + 1;
+		const target = boxes.findIndex((other, j) => j !== i && visible.has(j) && containsPoint(other, tip.x, tip.y));
+		const crossing = boxes.findIndex((other, j) => j !== i && visible.has(j) && crosses(boxes[i], tip, other));
+		if (containsPoint(boxes[i], tip.x, tip.y))
+			warn(line, `Line ${line}'s speaker tail is hidden inside its balloon. Drag the orange dot toward the speaker.`);
+		else if (target >= 0)
+			warn(line, `Line ${line}'s speaker tail points into line ${target + 1}. Move the orange dot or the other line.`);
+		else if (crossing >= 0)
+			warn(line, `Line ${line}'s tail passes close to or through line ${crossing + 1}. Move the balloon to clear the tail.`);
+		else if (auto && regions.length > 0 && !regions.some((region) => containsPoint(region, tip.x, tip.y)))
+			warn(line, `Line ${line}'s speaker tail does not land on a marked face or figure.`);
+	}
+	if (auto && !regions.length && visible.size) {
+		issues.push({ message: 'No protected areas detected. Check that the lettering leaves faces clear.', lineIndex: null, blocking: false });
+	}
 	const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 ${H}" width="1000" height="${H}">${markup.join('')}</svg>`;
 	return {
 		url: markup.length ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg) : '',
 		boxes,
 		overflow,
-		warnings: [...warnings]
+		issues,
+		warnings: issues.map((issue) => issue.message)
 	};
 }

@@ -149,7 +149,18 @@ export function mapIdea(row: Row): BranchIdea {
 	};
 }
 
+function parsePartial(raw: unknown): Array<string | null> {
+	if (!raw) return [];
+	try {
+		const urls = JSON.parse(str(raw));
+		return Array.isArray(urls) ? urls.map((v) => typeof v === 'string' ? v : null) : [];
+	} catch {
+		return [];
+	}
+}
+
 function mapRender(row: Row): Render {
+	const panelCount = findTemplate(str(row.layout_template))?.count ?? 1;
 	const ideaId = strOrNull(row.i_id);
 	return {
 		id: str(row.id),
@@ -157,7 +168,8 @@ function mapRender(row: Row): Render {
 		branchIdeaId: str(row.branch_idea_id),
 		promptUsed: str(row.prompt_used),
 		layoutTemplate: str(row.layout_template),
-		panelCount: findTemplate(str(row.layout_template))?.count ?? 1,
+		panelCount,
+		completedPanels: row.status === 'done' ? panelCount : parsePartial(row.partial_json).slice(0, panelCount).filter(Boolean).length,
 		imageUrl: strOrNull(row.image_url),
 		status: (row.status === 'done' || row.status === 'failed' ? row.status : 'pending') as Render['status'],
 		error: strOrNull(row.error),
@@ -603,17 +615,26 @@ export class Repo {
 	/** Partial tile file URLs (cell-indexed) saved before a render finished or failed. */
 	getRenderPartial(id: string): Array<string | null> {
 		const row = this.db.prepare('SELECT partial_json FROM renders WHERE id = ?').get(id) as Row | undefined;
-		if (!row || !row.partial_json) return [];
-		try {
-			const parsed = JSON.parse(str(row.partial_json));
-			return Array.isArray(parsed) ? parsed.map((v) => (typeof v === 'string' ? v : null)) : [];
-		} catch {
-			return [];
-		}
+		return parsePartial(row?.partial_json);
 	}
 
-	setRenderPartial(id: string, urls: Array<string | null>): void {
-		this.db.prepare('UPDATE renders SET partial_json = ? WHERE id = ?').run(JSON.stringify(urls), id);
+	hasPendingRender(ideaId: string): boolean {
+		return !!this.db.prepare("SELECT 1 FROM renders WHERE branch_idea_id = ? AND status = 'pending' LIMIT 1").get(ideaId);
+	}
+
+	imageEstimate(model: string): { meanUsd: number; samples: number } | null {
+		const row = this.db.prepare(`
+			SELECT AVG(cost_usd) AS meanUsd, COUNT(*) AS samples FROM (
+				SELECT cost_usd FROM spend_events
+				WHERE provider = 'openrouter' AND kind = 'image' AND operation = 'render'
+					AND model = ? AND cost_source = 'provider' AND cost_usd > 0
+				ORDER BY created_at DESC, rowid DESC LIMIT 20
+			)`).get(model) as { meanUsd: number; samples: number };
+		return row.samples ? { meanUsd: row.meanUsd, samples: row.samples } : null;
+	}
+
+	setRenderPartial(id: string, urls: Array<string | null>, costUsd: number): void {
+		this.db.prepare('UPDATE renders SET partial_json = ?, cost_usd = ? WHERE id = ?').run(JSON.stringify(urls), costUsd, id);
 	}
 
 	getRender(id: string): Render | null {
@@ -630,8 +651,25 @@ export class Repo {
 		this.db.prepare('UPDATE renders SET prompt_used = ? WHERE id = ?').run(prompt, id);
 	}
 
-	markRenderDone(id: string, imageUrl: string, costUsd: number): void {
-		this.db.prepare("UPDATE renders SET status = 'done', image_url = ?, cost_usd = ?, error = NULL, partial_json = NULL WHERE id = ?").run(imageUrl, costUsd, id);
+	/** Commit the finished image and retire checkpoints together. Only after
+	 * commit may the caller remove the returned files from disk. */
+	markRenderDone(id: string, imageUrl: string, costUsd: number, projectId: string): string[] {
+		return this.transaction(() => {
+			const files: string[] = [];
+			const seen = new Set<string>();
+			let attempt: string | null = id;
+			while (attempt && !seen.has(attempt)) {
+				seen.add(attempt);
+				const urls = this.getRenderPartial(attempt);
+				if (!urls.length) break;
+				for (const url of urls) if (url) files.push(url);
+				this.db.prepare('UPDATE renders SET partial_json = NULL WHERE id = ?').run(attempt);
+				attempt = this.getRenderResumeFrom(attempt);
+			}
+			this.db.prepare("UPDATE renders SET status = 'done', image_url = ?, cost_usd = ?, error = NULL WHERE id = ?").run(imageUrl, costUsd, id);
+			this.touchProject(projectId, nowIso());
+			return files;
+		});
 	}
 
 	markRenderFailed(id: string, error: string, costUsd = 0): void {

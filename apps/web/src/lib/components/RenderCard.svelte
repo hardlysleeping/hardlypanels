@@ -1,13 +1,15 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { findTemplate, branchMeta, type GenerationDirection, type Render } from '@hardlypanels/shared';
-	import { errorMessage } from '#lib';
+	import { findTemplate, branchMeta, type GenerationDirection, type HealthResponse, type Render } from '@hardlypanels/shared';
+	import { errorMessage, formatUsd, imageCostHint } from '#lib';
 	import { directionLabel } from '#lib/story.js';
 	import ProgressStrip from './ProgressStrip.svelte';
 	import Spinner from './Spinner.svelte';
 
 	interface Props {
 		render: Render;
+		health: HealthResponse | null;
+		inProgress: boolean;
 		busy: boolean;
 		onChoose: (render: Render) => Promise<void>;
 		onBranch: (render: Render) => Promise<void>;
@@ -15,8 +17,11 @@
 		onPreview?: (render: Render) => void;
 	}
 
-	let { render, busy, onChoose, onBranch, onRerender, onPreview }: Props = $props();
+	let { render, health, inProgress, busy, onChoose, onBranch, onRerender, onPreview }: Props = $props();
 
+	const saved = $derived(render.completedPanels);
+	const remaining = $derived(render.panelCount - saved);
+	const retryCount = $derived(render.status === 'failed' ? remaining : render.panelCount);
 	const idea = $derived(render.idea);
 	const branchType = $derived(idea?.branchType ?? 'natural');
 	const meta = $derived(branchMeta(branchType));
@@ -74,16 +79,25 @@
 			aria-live="polite"
 		>
 			<span class="grid h-12 w-12 place-items-center rounded-full bg-ink/70 text-ember"><Spinner size={22} /></span>
-			<span class="text-sm font-semibold text-cream">Rendering {sideLabel} panel…</span>
-			<span class="text-xs text-faint">{render.panelCount > 1 ? `Generating ${render.panelCount} images in sequence` : 'Usually 10–30 seconds'}</span>
-			<div class="w-full max-w-[11rem]">
-				<ProgressStrip label={`Rendering ${sideLabel} panel`} thin />
-			</div>
+			{#if render.panelCount > 1}
+				<span class="text-sm font-semibold text-cream">
+					{remaining ? `Rendering panel ${saved + 1} of ${render.panelCount}` : 'Combining panels…'}
+				</span>
+				<progress class="progress w-full max-w-44 text-ember" value={saved} max={render.panelCount} aria-label="Panels saved"></progress>
+				<span class="text-xs">{saved} of {render.panelCount} saved</span>
+			{:else}
+				<span class="text-sm font-semibold text-cream">Rendering {sideLabel} panel…</span>
+				<div class="w-full max-w-[11rem]"><ProgressStrip label={`Rendering ${sideLabel} panel`} thin /></div>
+			{/if}
 		</div>
 	{:else if render.status === 'failed'}
 		<div class="flex aspect-square w-full flex-col items-center justify-center gap-2.5 bg-danger/[0.04] px-6 text-center">
 			<span class="grid h-11 w-11 place-items-center rounded-full border border-danger/40 bg-danger/10 text-base text-danger" aria-hidden="true">!</span>
 			<span class="chip chip-danger">Render failed</span>
+			{#if saved}
+				<p class="text-sm font-semibold text-cream">{saved} of {render.panelCount} panels saved</p>
+				<p class="text-xs text-muted">Retry reuses available panels. Missing files are generated again.</p>
+			{/if}
 			<p class="max-w-[16rem] text-sm leading-relaxed text-muted">{render.error || 'The image model did not return a panel.'}</p>
 		</div>
 	{:else if render.imageUrl}
@@ -120,6 +134,11 @@
 		{#if render.panelCount > 1}
 			<p class="text-xs font-semibold text-ember">{render.panelCount} panels · {findTemplate(render.layoutTemplate)?.label}</p>
 		{/if}
+		{#if render.costUsd > 0}
+			<p class="text-sm font-semibold text-cream">{formatUsd(render.costUsd)} reported for this attempt</p>
+		{:else if render.status !== 'pending'}
+			<p class="text-xs text-muted">No image charge recorded for this attempt</p>
+		{/if}
 		{#if idea?.description}
 			<p class="line-clamp-2 text-[0.88rem] leading-relaxed text-muted">{idea.description}</p>
 		{/if}
@@ -130,6 +149,13 @@
 			</p>
 		{/if}
 
+		{#if render.status !== 'pending'}
+			{#if inProgress}
+				<p class="text-xs text-ember">This branch is already rendering.</p>
+			{:else if retryCount && health?.providers.image === 'openrouter'}
+				<p class="text-xs text-muted">Rerender · {imageCostHint(health, retryCount)}</p>
+			{/if}
+		{/if}
 		{#if editingPrompt}
 			<form
 				class="mt-1 flex flex-col gap-2"
@@ -155,7 +181,7 @@
 					<button type="button" class="btn btn-quiet btn-sm" onclick={cancelPromptEdit} disabled={acting !== ''}>
 						Cancel
 					</button>
-					<button type="submit" class="btn btn-primary btn-sm" disabled={acting !== '' || !draft.trim()}>
+					<button type="submit" class="btn btn-primary btn-sm" disabled={busy || inProgress || acting !== '' || !draft.trim()}>
 						{#if acting === 'prompt'}<Spinner size={12} /> Rendering…{:else}Rerender with prompt{/if}
 					</button>
 				</div>
@@ -193,7 +219,7 @@
 						<button
 							type="button"
 							class="btn btn-quiet btn-sm"
-							disabled={busy || acting !== ''}
+							disabled={busy || inProgress || acting !== ''}
 							onclick={() => run('rerender')}
 						>
 							{acting === 'rerender' ? 'Rendering…' : render.panelCount > 1 ? `Rerender ${render.panelCount} images` : 'Rerender'}
@@ -201,7 +227,7 @@
 						<button
 							type="button"
 							class="btn btn-quiet btn-sm"
-							disabled={busy || acting !== ''}
+							disabled={busy || inProgress || acting !== ''}
 							onclick={() => void openPromptEdit()}
 						>
 							Edit prompt
@@ -211,10 +237,10 @@
 					<button
 						type="button"
 						class="btn btn-primary btn-block"
-						disabled={busy || acting !== ''}
+						disabled={busy || inProgress || acting !== ''}
 						onclick={() => run('rerender')}
 					>
-						{#if acting === 'rerender'}<Spinner size={13} /> Rendering…{:else}Rerender{/if}
+						{#if acting === 'rerender'}<Spinner size={13} /> Rendering…{:else if saved && !remaining}Retry assembly{:else if saved}Retry {remaining} missing {remaining === 1 ? 'panel' : 'panels'}{:else}Rerender{/if}
 					</button>
 				{:else}
 					<p class="py-2 text-center text-xs text-faint">Hold on — this branch is still rendering.</p>
